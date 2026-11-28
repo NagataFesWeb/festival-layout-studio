@@ -4,8 +4,10 @@ import {
   placementIssue,
   supportGraph,
   clothProfile,
+  clothSurface,
+  rimHeight,
   clothFootprint,
-} from "./model.js?v=3";
+} from "./model.js?v=4";
 
 const rad = (n) => (n * Math.PI) / 180;
 const TAU = Math.PI * 2;
@@ -294,36 +296,35 @@ function objectDraw(ctx, item, cam, proj, scale) {
       "#6c7d85",
     ]);
     box(0, 0, h * 0.045, w, d, h * 0.955, steel);
-    if (!cam.plan && dy > 0)
-      for (let n = 0; n < 3; n++) {
-        const cell = w / 3,
-          x = (n - 1) * cell,
-          y = d * 0.505;
-        box(x, y, h * 0.07, cell * 0.94, d * 0.024, h * 0.89, [
-          "#ccd6d9",
-          "#aec0c5",
-          "#91a5ad",
-        ]);
-        for (let j = 0; j < 3; j++)
-          beam(
-            [x - cell * 0.25, y + d * 0.015, h * (0.83 + j * 0.024)],
-            [x + cell * 0.25, y + d * 0.015, h * (0.83 + j * 0.024)],
-            "#758b94",
-            0.008,
-          );
+    if (!cam.plan && dy > 0) {
+      const cell = w,
+        x = 0,
+        y = d * 0.505;
+      box(x, y, h * 0.07, cell * 0.94, d * 0.024, h * 0.89, [
+        "#ccd6d9",
+        "#aec0c5",
+        "#91a5ad",
+      ]);
+      for (let j = 0; j < 3; j++)
         beam(
-          [x - cell * 0.28, y + d * 0.018, h * 0.49],
-          [x - cell * 0.28, y + d * 0.018, h * 0.57],
-          "#536c78",
-          0.016,
+          [x - cell * 0.25, y + d * 0.015, h * (0.83 + j * 0.024)],
+          [x + cell * 0.25, y + d * 0.015, h * (0.83 + j * 0.024)],
+          "#758b94",
+          0.008,
         );
-      }
+      beam(
+        [x - cell * 0.28, y + d * 0.018, h * 0.49],
+        [x - cell * 0.28, y + d * 0.018, h * 0.57],
+        "#536c78",
+        0.016,
+      );
+    }
     return;
   }
   if (item.type === "desk") desk(0);
   else if (item.type === "chair") chair(0);
 }
-function drawCloth(ctx, item, profile, cam, screen) {
+function drawCloth(ctx, item, profile, cam, screen, layer = "all", cross = []) {
   const a = rad(item.angle),
     c = Math.cos(a),
     s = Math.sin(a);
@@ -345,29 +346,52 @@ function drawCloth(ctx, item, profile, cam, screen) {
   strips.sort((a, b) => a.depth - b.depth);
   const bounds = [];
   for (const { y0, y1, z0, z1 } of strips) {
-    const hanging = Math.abs(z1 - z0) > 0.012;
-    if (cam.plan && hanging) continue;
+    const hanging = Math.abs(y1 - y0) < 1e-7 && Math.abs(z1 - z0) > 1e-7;
+    const floor = Math.max(z0, z1) < 0.009;
+    const back =
+      !cam.plan &&
+      (hanging || floor) &&
+      ((y0 + y1) / 2) * (-s * cam.s + c * cam.c) < 0;
+    if (
+      (cam.plan && hanging) ||
+      (layer === "back" && !back) ||
+      (layer === "front" && back)
+    )
+      continue;
     const folds = Math.max(4, Math.min(16, Math.round(item.width / 0.17)));
     const samples = folds * 5,
       step = item.width / samples,
       crest = Math.max(...profile.map((p) => p[1]));
     const facePoint = (x, y, z) => {
       // The free edge forms shallow pleats; fabric resting on the top stays flat.
+      z = Math.min(z, rimHeight(cross, x));
       const slack = crest > 0.02 ? Math.max(0, 1 - z / crest) : 0;
       const phase =
         (x / item.width + 0.5) * folds * TAU + 0.38 * Math.sin(x * 4);
       const ripple = (0.6 + 0.4 * Math.cos(phase)) * slack;
       const offsetY =
-        Math.sign(y) * ripple * Math.min(0.065, item.width * 0.065);
+        hanging || floor
+          ? Math.sign(y) * ripple * Math.min(0.025, item.width * 0.03)
+          : 0;
       const scallop =
         hanging && z > 0.01 && slack > 0
           ? 0.018 * slack * (1 + Math.cos(phase))
           : 0;
       return point(x, y + offsetY, z + scallop);
     };
-    for (let n = 0; n < samples; n++) {
-      const left = -item.width / 2 + n * step,
-        right = left + step;
+    const divisions = [
+      ...new Set([
+        ...Array.from(
+          { length: samples + 1 },
+          (_, n) => -item.width / 2 + n * step,
+        ),
+        ...cross.map((p) => p[0]),
+      ]),
+    ].sort((a, b) => a - b);
+    for (let k = 1; k < divisions.length; k++) {
+      const left = divisions[k - 1],
+        right = divisions[k],
+        n = (left + item.width / 2) / step;
       const phase =
         ((n + 0.5) * TAU) / 5 + 0.38 * Math.sin((left + step / 2) * 4);
       const tone = Math.round(
@@ -384,7 +408,7 @@ function drawCloth(ctx, item, profile, cam, screen) {
       bounds.push(...quad);
     }
   }
-  if (bounds.length) return bounds;
+  if (bounds.length || layer !== "all") return bounds;
   return profile.flatMap(([y, z]) => [
     point(-item.width / 2, y, z),
     point(item.width / 2, y, z),
@@ -664,6 +688,25 @@ export function drawScene(canvas, project, selected, options = {}) {
       visit(child);
   }
   graph.roots.sort(byDepth).forEach(visit);
+  const positions = new Map(ordered.map((item, n) => [item.id, n]));
+  const early = new Map(),
+    late = new Map(),
+    scheduled = new Set(),
+    backBounds = new Map();
+  function schedule(map, n, item) {
+    if (!map.has(n)) map.set(n, []);
+    map.get(n).push(item);
+  }
+  for (const item of ordered) {
+    if (item.type !== "curtain" || !item.on) continue;
+    const indices = clothSurface(item, graph).beneath.map((id) =>
+      positions.get(id),
+    );
+    if (!indices.length) continue;
+    scheduled.add(item.id);
+    schedule(early, Math.min(...indices), item);
+    schedule(late, Math.max(...indices), item);
+  }
   if (!plan)
     for (const item of graph.roots) {
       ctx.save();
@@ -675,24 +718,35 @@ export function drawScene(canvas, project, selected, options = {}) {
       );
       ctx.restore();
     }
-  for (const item of ordered) {
+  function drawItem(item) {
     const { z, depth } = graph.levels.get(item.id);
     const fabric =
-      item.type === "curtain"
-        ? clothProfile(item, graph.byId.get(item.on), z)
-        : null;
+      item.type === "curtain" ? clothSurface(item, graph).profile : null;
     const base = corners(fabric ? clothFootprint(item, fabric) : item);
     const atHeight = (x, y, dz = 0) => project2(x, y, z + dz);
     const top = base.map(([x, y]) => atHeight(x, y, item.height));
     let coords;
-    if (fabric) coords = drawCloth(ctx, item, fabric, cam, project2, scale);
+    if (fabric)
+      coords = [
+        ...(backBounds.get(item.id) ?? []),
+        ...drawCloth(
+          ctx,
+          item,
+          fabric,
+          cam,
+          project2,
+          scheduled.has(item.id) ? "front" : "all",
+          clothSurface(item, graph).cross,
+        ),
+      ];
     else {
       objectDraw(ctx, item, cam, atHeight, scale);
       coords = [...base.map(([x, y]) => atHeight(x, y)), ...top];
     }
     const outline = hull(coords);
     hits.push({ id: item.id, polygon: outline, top });
-    const selectedHere = item.id === selected,
+    const selectedHere =
+        item.id === selected || options.activeIds?.has(item.id),
       issue = placementIssue(project, item, graph);
     if (selectedHere || issue) {
       ctx.save();
@@ -721,6 +775,18 @@ export function drawScene(canvas, project, selected, options = {}) {
       ctx.fillText(depth, x, y);
     }
   }
+  ordered.forEach((item, n) => {
+    if (!plan)
+      for (const cloth of early.get(n) ?? []) {
+        const { profile, cross } = clothSurface(cloth, graph);
+        backBounds.set(
+          cloth.id,
+          drawCloth(ctx, cloth, profile, cam, project2, "back", cross),
+        );
+      }
+    if (!scheduled.has(item.id)) drawItem(item);
+    for (const cloth of late.get(n) ?? []) drawItem(cloth);
+  });
   if (plan) {
     for (const stroke of project.memos) {
       const pts = stroke.points.map(([x, y]) => project2(x, y)),
@@ -730,18 +796,31 @@ export function drawScene(canvas, project, selected, options = {}) {
       else path(ctx, pts, null, stroke.color, size);
     }
   }
-  const target = hits.find((h) => h.id === options.target);
-  if (target) {
+  const dragged = options.dragged && graph.byId.get(options.dragged);
+  const targets = new Set(
+    dragged?.type === "curtain" && options.target
+      ? clothSurface(dragged, graph).contacts
+      : [],
+  );
+  if (options.target) targets.add(options.target);
+  for (const target of hits.filter((h) => targets.has(h.id))) {
     ctx.save();
     ctx.setLineDash([5, 3]);
     path(
       ctx,
-      [...target.polygon, target.polygon[0]],
+      [...target.top, target.top[0]],
       "rgba(35,135,99,.16)",
       "#19744d",
       2.5,
     );
     ctx.restore();
+  }
+  if (options.marquee) {
+    const [[x, y], [x1, y1]] = options.marquee;
+    ctx.fillStyle = "rgba(36,95,206,.10)";
+    ctx.strokeStyle = "#245fce";
+    ctx.fillRect(x, y, x1 - x, y1 - y);
+    ctx.strokeRect(x, y, x1 - x, y1 - y);
   }
   let handle = null;
   const item = selected && project.items.find((i) => i.id === selected);
@@ -778,6 +857,24 @@ export function drawScene(canvas, project, selected, options = {}) {
     world,
     screen: project2,
     handle,
+    inRect: (a, b) => {
+      const loX = Math.min(a[0], b[0]),
+        hiX = Math.max(a[0], b[0]),
+        loY = Math.min(a[1], b[1]),
+        hiY = Math.max(a[1], b[1]);
+      return hits
+        .filter((hit) => {
+          const xs = hit.polygon.map((p) => p[0]),
+            ys = hit.polygon.map((p) => p[1]);
+          return (
+            Math.min(...xs) >= loX &&
+            Math.max(...xs) <= hiX &&
+            Math.min(...ys) >= loY &&
+            Math.max(...ys) <= hiY
+          );
+        })
+        .map((hit) => hit.id);
+    },
     surface: (x, y, accept) =>
       hits.findLast((i) => accept(i.id) && contains(i.top, x, y))?.id,
     graph,

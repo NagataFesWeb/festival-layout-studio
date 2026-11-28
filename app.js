@@ -14,6 +14,14 @@ import {
   assembly,
   setPose,
   supportPoint,
+  seatOn,
+  stacksAt,
+  selectedStacks,
+  stackMotion,
+  keepSharedCloths,
+  copyStacks,
+  curtainAcross,
+  clothSurface,
   defaults,
   MAX_ITEMS,
   MAX_LEVELS,
@@ -21,13 +29,13 @@ import {
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=3";
-import { drawScene, drawThumb } from "./drawing.js?v=3";
-import { installGestures } from "./gestures.js?v=3";
+} from "./model.js?v=4";
+import { drawScene, drawThumb } from "./drawing.js?v=4";
+import { installGestures } from "./gestures.js?v=4";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
-  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=3#' +
+  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=4#' +
   name +
   '"></use></svg>';
 for (const el of document.querySelectorAll("[data-icon]"))
@@ -60,6 +68,8 @@ const numberField = (label, key, value, min, max, step = "any") =>
   '"></label>';
 let project = makeProject(),
   selected = null,
+  roots = new Set(),
+  activeIds = new Set(),
   panel = "parts",
   tool = "select",
   geometry,
@@ -128,6 +138,7 @@ function history(from, to) {
   if (!from.length) return;
   to.push(snapshot());
   project = JSON.parse(from.pop());
+  roots.clear();
   selected = null;
   panel = "parts";
   save();
@@ -146,7 +157,10 @@ function paint() {
   if (frame) return;
   frame = requestAnimationFrame(() => {
     frame = 0;
-    geometry = drawScene($("scene"), project, selected, interaction?.options());
+    geometry = drawScene($("scene"), project, selected, {
+      ...interaction?.options(),
+      activeIds,
+    });
     const handle = $("rotate-handle"),
       h = geometry?.handle;
     handle.hidden = !h;
@@ -233,6 +247,7 @@ function renderMain() {
     ["view-3d", view.mode === "3d"],
     ["select-tool", tool === "select"],
     ["pan-tool", tool === "pan"],
+    ["group-tool", tool === "multi"],
   ]) {
     $(id).classList.toggle("active", active);
     $(id).setAttribute("aria-pressed", active);
@@ -276,6 +291,22 @@ function renderMain() {
     ? "編集"
     : "パーツ";
   const graph = supportGraph(project.items);
+  const multi = tool === "multi";
+  if (!multi) roots.clear();
+  const poses = selectedStacks(graph, roots);
+  activeIds = new Set(poses.map((p) => p.item.id));
+  $("group-tool").querySelector("span").textContent = multi
+    ? "選択終了"
+    : "複数選択";
+  $("group-tool").parentElement.hidden = memo;
+  $("group-actions").hidden = !multi;
+  $("group-count").textContent = poses.length + "個";
+  $("group-copy").disabled = !poses.length;
+  $("group-drape").disabled = ![...roots].some((id) =>
+    isSupport(graph.byId.get(id)?.type),
+  );
+  if (multi)
+    $("view-status").textContent = "タップ・囲んで選択 · ドラッグで一括移動";
   const warnings = project.items.filter((i) =>
     placementIssue(project, i, graph),
   );
@@ -456,7 +487,11 @@ function inspector(i) {
       ? '<p class="section-note">' +
         (i.type === "curtain" ? "掛け先" : "載せ先") +
         "　" +
-        escape(itemName(mounted)) +
+        (i.type === "curtain"
+          ? clothSurface(i, graph)
+              .contacts.map((id) => escape(itemName(graph.byId.get(id))))
+              .join("・") || escape(itemName(mounted))
+          : escape(itemName(mounted))) +
         "</p>"
       : "") +
     (isSupport(i.type) && graph.levels.get(i.id).depth < MAX_LEVELS
@@ -513,6 +548,16 @@ function showParts(p = "parts") {
   $("side-content").scrollTop = 0;
 }
 function select(id) {
+  if (tool === "multi" && id) {
+    const ids = stacksAt(supportGraph(project.items), id),
+      remove = ids.every((id) => roots.has(id));
+    for (const root of ids) {
+      if (remove) roots.delete(root);
+      else roots.add(root);
+    }
+    render();
+    return;
+  }
   selected = id;
   render();
   $("side-content").scrollTop = 0;
@@ -569,8 +614,9 @@ function locate(type, template) {
   return base;
 }
 function add(type, template, newPart = null) {
-  const originals = template?.id
-    ? assembly(supportGraph(project.items), template)
+  const graph = template?.id && supportGraph(project.items);
+  const originals = graph
+    ? stackMotion(graph, assembly(graph, template), template.id).poses
     : [];
   if (project.items.length + Math.max(1, originals.length) > MAX_ITEMS) {
     tell("配置数の上限に達しています");
@@ -601,12 +647,88 @@ function add(type, template, newPart = null) {
   drawer(false);
   tell(template?.id ? "複製しました" : partName(i) + "を追加しました");
 }
+function copyGroup() {
+  const graph = supportGraph(project.items),
+    poses = selectedStacks(graph, roots);
+  if (!poses.length) return;
+  if (project.items.length + poses.length > MAX_ITEMS)
+    return tell("配置数の上限に達しています");
+  const pts = poses.flatMap((p) => corners(p.item)),
+    xs = pts.map((p) => p[0]),
+    ys = pts.map((p) => p[1]);
+  const l = Math.min(...xs),
+    r = Math.max(...xs),
+    t = Math.min(...ys),
+    b = Math.max(...ys);
+  const w = round(r - l + 0.15),
+    h = round(b - t + 0.15);
+  const offset = [
+    [w, 0],
+    [-w, 0],
+    [0, h],
+    [0, -h],
+  ].find(
+    ([x, y]) =>
+      l + x >= 0 &&
+      r + x <= project.room.width &&
+      t + y >= 0 &&
+      b + y <= project.room.depth,
+  ) ?? [0.3, 0.3];
+  const copies = copyStacks(poses, ...offset);
+  update(() => {
+    project.items.push(...copies);
+    roots = new Set(copies.filter((i) => !i.on).map((i) => i.id));
+  });
+  tell(copies.length + "個をコピーしました。ドラッグで移動できます");
+}
+function drapeGroup() {
+  if (project.items.length >= MAX_ITEMS)
+    return tell("配置数の上限に達しています");
+  const cloth = curtainAcross(supportGraph(project.items), roots);
+  if (!cloth)
+    return tell(
+      "選んだ家具に掛けられません。布の寸法は最大20 m、積み重ねは30段までです",
+    );
+  update(() => {
+    project.items.push(cloth);
+    tool = "select";
+    selected = cloth.id;
+  });
+  drawer(false);
+  tell("選んだ家具に1枚の暗幕を渡しました");
+}
+function movingParts(graph, item) {
+  const motion = stackMotion(graph, assembly(graph, item), item.id);
+  keepSharedCloths(motion);
+  return motion.poses;
+}
+function correctMounted(graph, item, detachOutside) {
+  if (!item.on) return;
+  const base = graph.byId.get(item.on);
+  if (item.type === "curtain") {
+    graph.cloths?.delete(item.id);
+    const { contacts, beneath } = clothSurface(item, graph);
+    if (!beneath.includes(base.id)) {
+      const next = contacts.find(
+        (id) => graph.levels.get(id).depth < MAX_LEVELS,
+      );
+      if (next) item.on = next;
+      else delete item.on;
+    }
+  } else if (detachOutside && !supportPoint(base, item.x, item.y).inside)
+    delete item.on;
+  else {
+    const pos = seatOn(base, item, item.x, item.y, item.angle, false);
+    if (item.x !== pos.x || item.y !== pos.y)
+      setPose(movingParts(graph, item), pos.x, pos.y, pos.angle);
+  }
+}
 function remove() {
   const i = getSelected();
   if (i)
     update(() => {
       const ids = new Set(
-        assembly(supportGraph(project.items), i).map((p) => p.item.id),
+        movingParts(supportGraph(project.items), i).map((p) => p.item.id),
       );
       project.items = project.items.filter((k) => !ids.has(k.id));
       selected = null;
@@ -617,11 +739,12 @@ function rotateItem() {
   if (i)
     update(() => {
       setPose(
-        assembly(supportGraph(project.items), i),
+        movingParts(supportGraph(project.items), i),
         i.x,
         i.y,
         normalizeAngle(i.angle + 90),
       );
+      correctMounted(supportGraph(project.items), i, false);
     });
 }
 function viewChange(values) {
@@ -630,8 +753,9 @@ function viewChange(values) {
   renderMain();
 }
 function changeTool(next) {
+  if (next === "multi") selected = null;
   tool = next;
-  renderMain();
+  render();
 }
 function zoom(mult) {
   viewChange({ zoom: bounded(round(project.view.zoom * mult), 0.4, 5) });
@@ -704,19 +828,16 @@ $("side-content").addEventListener("change", (e) => {
     graph = supportGraph(project.items);
   if (["x", "y", "angle"].includes(el.name)) {
     const next = { ...i, [el.name]: value };
-    setPose(assembly(graph, i), next.x, next.y, next.angle);
-    if (i.on && !supportPoint(graph.byId.get(i.on), i.x, i.y).inside)
-      delete i.on;
+    setPose(movingParts(graph, i), next.x, next.y, next.angle);
+    correctMounted(graph, i, el.name !== "angle");
   } else {
     if (el.name === "height" && i.type === "desk" && i.pitch === i.height)
       i.pitch = value;
     i[el.name] = value;
     if (["width", "depth"].includes(el.name)) {
-      for (const child of graph.children.get(i.id) ?? []) {
-        const pos = supportPoint(i, child.x, child.y);
-        if (!pos.inside)
-          setPose(assembly(graph, child), pos.x, pos.y, child.angle);
-      }
+      correctMounted(graph, i, false);
+      for (const child of graph.children.get(i.id) ?? [])
+        correctMounted(graph, child, false);
     }
   }
   el.value = i[el.name];
@@ -726,7 +847,8 @@ $("side-content").addEventListener("change", (e) => {
     note = $("side-content").querySelector(".issue-note");
   note.hidden = !warning;
   note.querySelector("span").textContent = warning;
-  if (previousSupport !== i.on) renderSide();
+  if (previousSupport !== i.on || i.on || graph.children.has(i.id))
+    renderSide();
 });
 $("undo").onclick = () => history(back, forward);
 $("redo").onclick = () => history(forward, back);
@@ -753,6 +875,10 @@ $("orbit").onclick = () =>
 $("fit").onclick = () => viewChange({ zoom: 1, panX: 0, panY: 0 });
 $("select-tool").onclick = () => changeTool("select");
 $("pan-tool").onclick = () => changeTool("pan");
+$("group-tool").onclick = () =>
+  changeTool(tool === "multi" ? "select" : "multi");
+$("group-copy").onclick = copyGroup;
+$("group-drape").onclick = drapeGroup;
 $("zoom-in").onclick = () => zoom(1.2);
 $("zoom-out").onclick = () => zoom(1 / 1.2);
 $("issue-chip").onclick = () => {
@@ -764,7 +890,11 @@ const canvas = $("scene");
 interaction = installGestures({
   canvas,
   handle: $("rotate-handle"),
-  state: () => ({ project, selected, tool, geometry, inkColor }),
+  state: () => ({ project, selected, roots, tool, geometry, inkColor }),
+  group: (next) => {
+    roots = next;
+    renderMain();
+  },
   paint,
   tell,
   select: (id) => (id ? select(id) : showParts()),
@@ -948,6 +1078,8 @@ function roomDialog() {
       () => {
         update(() => {
           project = makeProject(false);
+          roots.clear();
+          tool = "select";
           selected = null;
           panel = "parts";
         });
@@ -1066,7 +1198,7 @@ $("box-stat").onclick = () => {
 $("help").onclick = () =>
   modal(
     "使い方・ショートカット",
-    '<h3>スマホ・マウスの操作</h3><ul class="help-list"><li>立体図の余白をドラッグすると視点が回ります。平面図の余白や手のツールでは画面を移動します。2本指で平行移動と拡大・縮小ができます。</li><li>パーツをタップし、青い回転ハンドルをドラッグして向きを変えます。ハンドルを押すと90°回転します。</li><li>机・椅子を別の机・椅子に重ね、緑色の枠が出たら指を離します。離した位置に載るので、長い天板の左右に分けて置けます。上の物をドラッグすれば個別に取り出せます。下の家具を動かすと、その上の物も一緒に動きます。</li><li>暗幕を天板にドラッグすると、布の余った部分が縁から垂れます。家具の編集欄にある「暗幕を掛ける」でも追加できます。</li><li>平面図の「メモ」で手書きできます。消しゴムは触れた線を消します。</li><li>「独自パーツを作成」で名前と箱の寸法を登録します。同じパーツはライブラリから追加できます。</li><li>画面下の「固定テープ」で机・椅子を積むごとの使用量を決めます。机3段なら上に載せた机2台分です。</li><li>会場設定で実寸と区画を入力できます。「保存」と「読み込み」でメモを含む配置を共有できます。</li></ul><h3>キーボード</h3><div class="help-keys"><kbd>V / H</kbd>選択 / 画面移動<kbd>R</kbd>選択パーツを90°回転<kbd>矢印</kbd>選択パーツを10 cm移動<kbd>Delete</kbd>選択パーツを削除<kbd>Ctrl / ⌘ + Z</kbd>元に戻す<kbd>ホイール</kbd>拡大・縮小</div>',
+    '<h3>スマホ・マウスの操作</h3><ul class="help-list"><li>立体図の余白をドラッグすると視点が回ります。平面図の余白や手のツールでは画面を移動します。2本指で平行移動と拡大・縮小ができます。</li><li>パーツをタップし、青い回転ハンドルをドラッグして向きを変えます。ハンドルを押すと90°回転します。</li><li>机・椅子を別の机・椅子に重ね、緑色の枠が出たら指を離します。離した位置に載るので、長い天板の左右に分けて置けます。上の物をドラッグすれば個別に取り出せます。下の家具を動かすと、その上の物も一緒に動きます。</li><li>「複数選択」で机を順にタップし、「暗幕を渡す」を押すと、選んだ天板に合わせた1枚の暗幕が掛かります。「コピー」やドラッグで選んだ積み重ねを一括操作できます。</li><li>暗幕を天板にドラッグすると、布が届く範囲の天板をまたぎ、余った部分が縁から垂れます。家具の編集欄にある「暗幕を掛ける」でも追加できます。</li><li>平面図の「メモ」で手書きできます。消しゴムは触れた線を消します。</li><li>「独自パーツを作成」で名前と箱の寸法を登録します。同じパーツはライブラリから追加できます。</li><li>画面下の「固定テープ」で机・椅子を積むごとの使用量を決めます。机3段なら上に載せた机2台分です。</li><li>会場設定で実寸と区画を入力できます。「保存」と「読み込み」でメモを含む配置を共有できます。</li></ul><h3>キーボード</h3><div class="help-keys"><kbd>V / H</kbd>選択 / 画面移動<kbd>R</kbd>選択パーツを90°回転<kbd>矢印</kbd>選択パーツを10 cm移動<kbd>Delete</kbd>選択パーツを削除<kbd>Ctrl / ⌘ + Z</kbd>元に戻す<kbd>ホイール</kbd>拡大・縮小</div>',
     '<button type="button" class="button primary" data-close>閉じる</button>',
   );
 function exportFile() {
@@ -1096,6 +1228,8 @@ $("file").onchange = async () => {
     const result = validateProject(JSON.parse(await file.text()));
     update(() => {
       project = result;
+      roots.clear();
+      tool = "select";
       selected = null;
       panel = "parts";
     });
@@ -1136,10 +1270,16 @@ document.addEventListener("keydown", (e) => {
     exportFile();
     return;
   }
+  if (mod && k === "d" && tool === "multi") {
+    e.preventDefault();
+    copyGroup();
+    return;
+  }
   if (mod || e.altKey) return;
   const i = getSelected();
   if (k === "escape") {
     drawer(false);
+    changeTool("select");
     showParts();
     return;
   }
@@ -1161,9 +1301,8 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     update(() => {
       const graph = supportGraph(project.items);
-      setPose(assembly(graph, i), i.x + arrow[0], i.y + arrow[1], i.angle);
-      if (i.on && !supportPoint(graph.byId.get(i.on), i.x, i.y).inside)
-        delete i.on;
+      setPose(movingParts(graph, i), i.x + arrow[0], i.y + arrow[1], i.angle);
+      correctMounted(graph, i, true);
     });
   }
 });

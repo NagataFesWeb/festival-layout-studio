@@ -3,11 +3,18 @@ import {
   setPose,
   canPlaceOn,
   supportPoint,
+  seatOn,
+  stackSelection,
+  stackMotion,
+  keepSharedCloths,
+  stackRoot,
+  stacksAt,
+  clothSurface,
   normalizeAngle,
   MAX_LEVELS,
   MAX_INK_POINTS,
   round,
-} from "./model.js?v=3";
+} from "./model.js?v=4";
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -33,6 +40,8 @@ export function installGestures(ui) {
   function options() {
     return {
       target: g?.target,
+      dragged: g?.id,
+      marquee: g?.mode === "marquee" && g.moved ? [g.start, g.last] : null,
       fixedFrame: g?.fixedFrame,
       handles:
         ui.state().tool === "select" && (!g?.moved || g.mode === "rotate"),
@@ -47,11 +56,13 @@ export function installGestures(ui) {
   function cancel() {
     if (!g) return;
     if (g.before) ui.restore(g.before, g.oldSelection);
+    if (g.previousRoots) ui.group(g.previousRoots);
     pointers.clear();
     finish();
   }
   function startPinch() {
     if (g?.before) ui.restore(g.before, g.oldSelection);
+    if (g?.previousRoots) ui.group(g.previousRoots);
     const { project, selected } = ui.state(),
       [a, b] = [...pointers.values()];
     g = {
@@ -88,6 +99,7 @@ export function installGestures(ui) {
     else if (e.button === 2)
       mode = project.view.mode === "3d" ? "orbit" : "pan";
     else if (tool === "pen" || tool === "erase") mode = tool;
+    else if (tool === "multi") mode = id ? "stackMove" : "marquee";
     else if (id) mode = "move";
     else mode = project.view.mode === "3d" ? "orbit" : "pan";
     g = {
@@ -104,13 +116,20 @@ export function installGestures(ui) {
       source: id,
       clearOnTap: !onHandle && !id && tool === "select" && !modPan,
     };
-    if (["move", "rotate", "pen", "erase"].includes(mode))
+    if (
+      ["move", "rotate", "pen", "erase", "marquee", "stackMove"].includes(mode)
+    )
       g.fixedFrame = geometry.frame;
-    if (mode === "move") {
+    if (mode === "stackMove") {
+      g.roots = stacksAt(geometry.graph, id);
+      g.previousRoots = new Set(ui.state().roots);
+      g.worldStart = geometry.world(...pt);
+    } else if (mode === "move") {
       ui.select(id);
       const item = project.items.find((i) => i.id === id);
       const graph = geometry.graph;
-      g.poses = assembly(graph, item);
+      g.motion = stackMotion(graph, assembly(graph, item), id);
+      g.poses = g.motion.poses;
       const moving = new Set(g.poses.map((p) => p.item.id));
       const span =
         Math.max(...g.poses.map((p) => graph.levels.get(p.item.id).depth)) -
@@ -131,6 +150,9 @@ export function installGestures(ui) {
         );
       }
       g.worldStart = geometry.world(...pt);
+      const grab = geometry.world(...pt, graph.levels.get(id).z + item.height);
+      const grip = supportPoint(item, ...grab);
+      g.grip = [grip.x - item.x, grip.y - item.y];
     } else if (mode === "rotate") {
       const item = project.items.find((i) => i.id === selected);
       if (!item || !geometry.handle) {
@@ -139,7 +161,12 @@ export function installGestures(ui) {
       }
       g.id = selected;
       g.angle = item.angle;
-      g.poses = assembly(geometry.graph, item);
+      g.motion = stackMotion(
+        geometry.graph,
+        assembly(geometry.graph, item),
+        item.id,
+      );
+      g.poses = g.motion.poses;
       g.pivot = geometry.world(...geometry.handle.center);
       g.bearing = bearing(pt);
     } else if (mode === "pen") {
@@ -220,12 +247,70 @@ export function installGestures(ui) {
           target = base;
       }
     }
+    let bridge = null,
+      angle = origin.angle;
+    if (!target && item.type === "curtain" && g.supports.length) {
+      // Dropping the centre in the gap between two stacks can still span them.
+      const reach = Math.hypot(item.width, item.depth) / 2;
+      const levels = new Set(
+        g.supports.flatMap((i) => {
+          const z = round(geometry.graph.levels.get(i.id).z + i.height),
+            [x, y] = geometry.world(...pt, z);
+          return Math.hypot(i.x - x, i.y - y) <
+            reach + Math.hypot(i.width, i.depth) / 2
+            ? [z]
+            : [];
+        }),
+      );
+      for (const level of [...levels].sort((a, b) => b - a)) {
+        const [px, py] = geometry.world(...pt, level);
+        const probe = {
+          ...item,
+          id: Symbol(),
+          x: snap(px),
+          y: snap(py),
+          on: g.supports[0].id,
+        };
+        const surface = clothSurface(probe, geometry.graph);
+        geometry.graph.cloths.delete(probe.id);
+        const near = surface.contacts
+          .map((id) => geometry.graph.byId.get(id))
+          .filter((base) => g.eligible.has(base.id));
+        if (
+          new Set(near.map((i) => stackRoot(geometry.graph, i.id).id)).size >=
+            2 &&
+          near.some(
+            (i) =>
+              round(geometry.graph.levels.get(i.id).z + i.height) === level,
+          )
+        ) {
+          target = near[0];
+          bridge = [probe.x, probe.y];
+          break;
+        }
+      }
+    }
     if (target) {
       const z = geometry.graph.levels.get(target.id).z + target.height;
       const at = hit ? geometry.world(pt[0], pt[1], z) : [x, y];
-      const pos = supportPoint(target, snap(at[0]), snap(at[1]));
-      x = pos.x;
-      y = pos.y;
+      if (item.type === "curtain") {
+        const pos = bridge ?? [at[0], at[1]];
+        x = snap(pos[0]);
+        y = snap(pos[1]);
+      } else {
+        const candidate = hit ? [at[0] - g.grip[0], at[1] - g.grip[1]] : at;
+        const pos = seatOn(
+          target,
+          item,
+          snap(candidate[0]),
+          snap(candidate[1]),
+          origin.angle,
+          g.view.snap,
+        );
+        x = pos.x;
+        y = pos.y;
+        angle = pos.angle;
+      }
       item.on = target.id;
       ui.label(
         item.type === "curtain"
@@ -237,7 +322,7 @@ export function installGestures(ui) {
       ui.label("");
     }
     g.target = target?.id;
-    setPose(g.poses, x, y, origin.angle);
+    setPose(g.poses, x, y, angle);
   }
   function pinch() {
     const { project } = ui.state(),
@@ -282,7 +367,29 @@ export function installGestures(ui) {
       view = project.view;
     const dx = pt[0] - g.start[0],
       dy = pt[1] - g.start[1];
+    if (g.motion) keepSharedCloths(g.motion);
     switch (g.mode) {
+      case "stackMove": {
+        if (!g.poses) {
+          const { roots } = ui.state();
+          if (g.roots.some((id) => !roots.has(id)))
+            ui.group(new Set([...roots, ...g.roots]));
+          g.motion = stackSelection(g.geometry.graph, ui.state().roots);
+          keepSharedCloths(g.motion);
+          g.poses = g.motion.poses;
+        }
+        const [x, y] = g.geometry.world(...pt);
+        const delta = (n) => (g.view.snap ? Math.round(n * 10) / 10 : n);
+        const first = g.poses[0];
+        setPose(
+          g.poses,
+          first.x + delta(x - g.worldStart[0]),
+          first.y + delta(y - g.worldStart[1]),
+          first.angle,
+        );
+        ui.label(g.poses.length + "個を移動");
+        break;
+      }
       case "move":
         moveItem(pt);
         break;
@@ -334,10 +441,40 @@ export function installGestures(ui) {
     const { project } = ui.state(),
       before = g.before;
     if (g.mode === "rotate" && !g.moved) {
+      keepSharedCloths(g.motion);
       const item = project.items.find((i) => i.id === g.id);
       setPose(g.poses, item.x, item.y, normalizeAngle(item.angle + 90));
     }
+    if (g.mode === "rotate") {
+      const item = g.poses[0].item;
+      if (item.on && item.type !== "curtain") {
+        const pos = seatOn(
+          g.geometry.graph.byId.get(item.on),
+          item,
+          item.x,
+          item.y,
+          item.angle,
+          false,
+        );
+        setPose(g.poses, pos.x, pos.y, pos.angle);
+      }
+    }
     if (g.clearOnTap && !g.moved) ui.select(null);
+    if (g.mode === "stackMove" && !g.moved) {
+      const next = new Set(ui.state().roots);
+      const remove = g.roots.every((id) => next.has(id));
+      for (const id of g.roots) {
+        if (remove) next.delete(id);
+        else next.add(id);
+      }
+      ui.group(next);
+    } else if (g.mode === "marquee") {
+      const ids = g.moved ? g.geometry.inRect(g.start, g.last) : [];
+      const roots = g.moved ? new Set(ui.state().roots) : new Set();
+      for (const id of ids)
+        for (const root of stacksAt(g.geometry.graph, id)) roots.add(root);
+      ui.group(roots);
+    }
     const camera = g.mode === "pan" || g.mode === "orbit";
     finish();
     if (camera) {

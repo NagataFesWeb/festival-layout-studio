@@ -1266,6 +1266,57 @@ button {
   z-index: 2;
   white-space: nowrap;
 }
+.group-tools {
+  top: 64px;
+  left: 19px;
+  max-width: calc(100% - 20px);
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+}
+.group-tools button,
+#group-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.group-tools button {
+  min-height: 32px;
+  padding: 0 8px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 5px;
+}
+.group-tools button:hover,
+#group-tool[aria-pressed="true"] {
+  background: var(--wash);
+  color: var(--primary);
+}
+.group-tools button:disabled {
+  opacity: 0.4;
+}
+.group-tools .icon {
+  width: 16px;
+  height: 16px;
+}
+#group-count {
+  padding-left: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+@media (max-width: 760px), (pointer: coarse) and (max-height: 550px) {
+  .group-tools {
+    left: 10px;
+    top: 65px;
+  }
+  .group-tools button {
+    min-height: 40px;
+    padding: 0 6px;
+  }
+}
 #memo-tool {
   display: flex;
   align-items: center;

@@ -12,6 +12,16 @@ import {
   supportPoint,
   clothProfile,
   clothFootprint,
+  clothSurface,
+  rimHeight,
+  curtainAcross,
+  seatOn,
+  stackRoot,
+  selectedStacks,
+  copyStacks,
+  corners,
+  stackSelection,
+  keepSharedCloths,
 } from "../model.js";
 
 test("counts include every unit; tape includes added levels and manual fixing points", () => {
@@ -182,6 +192,135 @@ test("cloth follows the actual height of its support and folds at both edges", (
   delete base.on;
   cloth.on = "missing";
   assert.throws(() => validateProject(p));
+});
+test("one sheet bridges three independent stacks across gaps, in either list order and after JSON restore", () => {
+  const p = makeProject(false);
+  const bases = [0, 1, 2].map((n) =>
+    makeItem("desk", 2 + n * 1.2, 3, {
+      id: "base" + n,
+      height: 0.7,
+      pitch: 0.67,
+    }),
+  );
+  const tops = bases.map((b, n) =>
+    makeItem("desk", b.x, b.y, {
+      id: "top" + n,
+      height: n === 1 ? 0.75 : 0.7,
+      on: b.id,
+    }),
+  );
+  p.items = [...bases, ...tops];
+  const g = supportGraph(p.items);
+  assert.equal(g.levels.get(tops[0].id).z, 0.7);
+  const sheet = curtainAcross(g, new Set(bases.map((i) => i.id)));
+  assert.ok(sheet.depth > 3.0);
+  p.items.push(sheet);
+  for (const items of [p.items, [...validateProject(p).items].reverse()]) {
+    const graph = supportGraph(items),
+      { profile, contacts, beneath } = clothSurface(sheet, graph);
+    assert.deepEqual(new Set(contacts), new Set(tops.map((i) => i.id)));
+    assert.equal(beneath.length, 6);
+    const length = profile
+      .slice(1)
+      .reduce(
+        (sum, b, i) =>
+          sum + Math.hypot(b[0] - profile[i][0], b[1] - profile[i][1]),
+        0,
+      );
+    assert.ok(Math.abs(length - sheet.depth) < 1e-6);
+    for (const y of [-1.2, -0.7, 0, 0.7, 1.2]) {
+      const i = profile.findIndex(
+        (b, i) => i > 0 && profile[i - 1][0] <= y && b[0] >= y,
+      );
+      const a = profile[i - 1],
+        b = profile[i];
+      assert.ok(a[1] + ((b[1] - a[1]) * (y - a[0])) / (b[0] - a[0]) >= 1.407);
+    }
+  }
+});
+test("a rotated corner under the width of a sheet supports it, while distant furniture does not", () => {
+  const base = makeItem("desk", 3, 3, { height: 0.7 }),
+    side = makeItem("desk", 4, 3, { angle: 35, height: 0.75 });
+  const cloth = makeItem("curtain", 3.5, 3, {
+    on: base.id,
+    width: 2,
+    depth: 3,
+  });
+  const far = makeItem("desk", 7, 3, { height: 2 });
+  const surface = clothSurface(cloth, supportGraph([cloth, base, side, far]));
+  assert.deepEqual(new Set(surface.contacts), new Set([side.id, base.id]));
+  assert.ok(Math.abs(rimHeight(surface.cross, -0.75) - 0.708) < 1e-6);
+  assert.ok(rimHeight(surface.cross, 0.5) >= 0.757);
+  assert.ok(!surface.beneath.includes(far.id));
+});
+test("a rigid rotated footprint snaps within the edges while preserving travel along a long desk", () => {
+  const base = makeItem("desk", 4, 3, { width: 2, depth: 0.6, angle: 90 });
+  const unit = makeItem("chair", 0, 0, { angle: 93 });
+  const left = seatOn(base, unit, 4.1, 2.05),
+    right = seatOn(base, unit, 3.9, 3.96);
+  assert.equal(left.angle, 90);
+  assert.equal(right.angle, 90);
+  assert.ok(right.y - left.y > 1.5);
+  for (const pose of [left, right])
+    for (const [x, y] of corners({ ...unit, ...pose }))
+      assert.ok(supportPoint(base, x, y).inside);
+  const big = makeItem("desk", 0, 0, { width: 3, depth: 0.6, angle: 90 });
+  assert.deepEqual(seatOn(base, big, 4.2, 2.9), { x: 4, y: 3, angle: 90 });
+});
+test("copy and drag several full stacks preserve relative poses and remap each link exactly once", () => {
+  const p = makeProject(false);
+  const a = makeItem("desk", 1, 2),
+    b = makeItem("desk", 2, 2);
+  const chair = makeItem("chair", 1.1, 2.03, { on: a.id, angle: 31 });
+  p.items = [a, chair, b];
+  const g = supportGraph(p.items);
+  const sheet = curtainAcross(g, [a.id, b.id]);
+  p.items.push(sheet);
+  const graph = supportGraph(p.items),
+    roots = new Set([stackRoot(graph, chair.id).id, b.id, a.id]);
+  const poses = selectedStacks(graph, roots),
+    originals = structuredClone(p.items);
+  const copies = copyStacks(poses, 1.1, 0.4);
+  assert.equal(copies.length, 4);
+  assert.deepEqual(p.items, originals);
+  const byType = copies.find((i) => i.type === "chair");
+  assert.equal(byType.angle, 31);
+  assert.equal(byType.on, copies[0].id);
+  assert.equal(
+    copies.find((i) => i.type === "curtain").on,
+    copies[poses.findIndex((p) => p.item.id === sheet.on)].id,
+  );
+  p.items.push(...copies);
+  setPose(poses, 2, 3, a.angle);
+  assert.equal(chair.x, 2.1);
+  assert.equal(b.x, 3);
+  assert.equal(copies[0].x, 2.1);
+  assert.deepEqual(validateProject(p), p);
+});
+test("moving or removing the original hanging support leaves a shared sheet on the remaining desk", () => {
+  const a = makeItem("desk", 2, 2),
+    b = makeItem("desk", 3, 2);
+  const cloth = curtainAcross(supportGraph([a, b]), [a.id, b.id]);
+  const graph = supportGraph([a, b, cloth]),
+    anchor = graph.byId.get(cloth.on),
+    other = anchor === a ? b : a;
+  const motion = stackSelection(graph, [anchor.id]);
+  assert.deepEqual(
+    motion.poses.map((p) => p.item.id),
+    [anchor.id],
+  );
+  assert.equal(motion.retained.length, 1);
+  const oldX = cloth.x,
+    oldY = cloth.y;
+  keepSharedCloths(motion);
+  setPose(motion.poses, anchor.x, anchor.y + 3, anchor.angle);
+  assert.deepEqual([cloth.x, cloth.y, cloth.on], [oldX, oldY, other.id]);
+  const p = makeProject(false);
+  p.items = [other, cloth];
+  assert.deepEqual(validateProject(p), p);
+  assert.deepEqual(clothSurface(cloth, supportGraph(p.items)).contacts, [
+    other.id,
+  ]);
 });
 test("v1 import preserves original manual tape totals and enables per-level rates", () => {
   const old = makeProject(false);

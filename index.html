@@ -10,7 +10,7 @@
     />
     <title>FesPlan | 文化祭レイアウトCAD</title>
     <link rel="icon" href="mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="style.css?v=3" />
+    <link rel="stylesheet" href="style.css?v=4" />
   </head>
   <body>
     <a class="skip" href="#scene">配置図へ移動</a>
@@ -126,6 +126,24 @@
             <button id="view-3d">
               <i data-icon="box"></i>立体 <strong>3D</strong>
             </button>
+          </div>
+          <div
+            class="floating group-tools"
+            role="group"
+            aria-label="複数パーツの操作"
+          >
+            <button
+              id="group-tool"
+              aria-pressed="false"
+              title="積み重ねをまとめて選択"
+            >
+              <i data-icon="component"></i><span>複数選択</span>
+            </button>
+            <div id="group-actions" hidden>
+              <output id="group-count" aria-live="polite">0個</output>
+              <button id="group-copy">コピー</button>
+              <button id="group-drape">暗幕を渡す</button>
+            </div>
           </div>
           <div class="view-tools floating">
             <button
@@ -291,6 +309,6 @@
         <div class="dialog-foot" id="dialog-foot"></div>
       </form>
     </dialog>
-    <script type="module" src="app.js?v=3"></script>
+    <script type="module" src="app.js?v=4"></script>
   </body>
 </html>
