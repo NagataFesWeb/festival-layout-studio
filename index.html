@@ -10,7 +10,7 @@
     />
     <title>FesPlan | 文化祭レイアウトCAD</title>
     <link rel="icon" href="mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="style.css?v=2" />
   </head>
   <body>
     <a class="skip" href="#scene">配置図へ移動</a>
@@ -111,6 +111,14 @@
             tabindex="0"
             aria-label="配置図。パーツの追加・選択・位置入力は編集パネルからも操作できます。"
           ></canvas>
+          <button
+            id="rotate-handle"
+            hidden
+            title="ドラッグでパーツを回転"
+            aria-label="パーツの回転ハンドル。ドラッグで回転、押すと90度回転"
+            data-icon="rotate-cw"
+          ></button>
+          <output id="gesture-label" hidden></output>
           <div class="view-switch floating">
             <button id="view-2d">
               <i data-icon="panels-top-left"></i>平面 <strong>2D</strong>
@@ -141,6 +149,41 @@
               aria-label="視点を90度回転"
               data-icon="rotate-cw"
             ></button>
+            <button
+              id="memo-tool"
+              hidden
+              title="手書きメモ"
+              aria-label="手書きメモ"
+            >
+              <i data-icon="pen"></i>メモ
+            </button>
+          </div>
+          <div
+            id="ink-tools"
+            class="floating"
+            hidden
+            aria-label="手書きメモの設定"
+          >
+            <button
+              id="ink-pen"
+              class="icon-btn"
+              aria-label="ペン"
+              title="ペン"
+              data-icon="pen"
+            ></button>
+            <button
+              id="ink-eraser"
+              class="icon-btn"
+              aria-label="線を消す"
+              title="線を消す"
+              data-icon="eraser"
+            ></button>
+            <span class="ink-colors" aria-label="ペンの色"
+              ><button data-color="#255fc2" aria-label="青"></button
+              ><button data-color="#b34c43" aria-label="赤"></button
+              ><button data-color="#283a4e" aria-label="黒"></button
+            ></span>
+            <button id="ink-done">完了</button>
           </div>
           <div class="axis-widget" aria-hidden="true">
             <svg viewBox="0 0 65 55" id="axis"></svg>
@@ -198,6 +241,13 @@
               <div><strong id="person-total">0</strong><small>人</small></div>
             </div>
           </div>
+          <div class="stat box" id="box-stat" hidden>
+            <span class="swatch"></span>
+            <div>
+              <span class="stat-title">独自パーツ</span>
+              <div><strong id="box-total">0</strong><small>個</small></div>
+            </div>
+          </div>
           <button
             id="tape-settings"
             class="stat tape"
@@ -236,6 +286,6 @@
         <div class="dialog-foot" id="dialog-foot"></div>
       </form>
     </dialog>
-    <script type="module" src="app.js"></script>
+    <script type="module" src="app.js?v=2"></script>
   </body>
 </html>

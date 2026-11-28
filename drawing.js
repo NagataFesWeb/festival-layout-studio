@@ -1,4 +1,10 @@
-import { corners, defaults, placementIssue, stackHeight } from "./model.js";
+import {
+  corners,
+  defaults,
+  placementIssue,
+  stackHeight,
+  physicalLevels,
+} from "./model.js?v=2";
 
 const rad = (n) => (n * Math.PI) / 180;
 const TAU = Math.PI * 2;
@@ -50,11 +56,11 @@ function surface(canvas) {
   ctx.lineCap = "round";
   return { ctx, w, h };
 }
-function camera(angle, plan = false) {
+function camera(angle, plan = false, elevation = 31) {
   const a = rad(angle),
     c = Math.cos(a),
     s = Math.sin(a),
-    tilt = 0.515,
+    tilt = Math.sin(rad(elevation)),
     vertical = Math.sqrt(1 - tilt ** 2);
   return {
     project: plan
@@ -244,6 +250,10 @@ function objectDraw(ctx, item, cam, proj, scale, simple = false) {
     ellipse(ctx, hx, hy, rx, ry, "#dfb193");
     ellipse(ctx, hx, hy - ry * 0.36, rx * 1.01, ry * 0.72, "#47535c");
   }
+  if (item.type === "box") {
+    box(0, 0, 0, w, d, h, ["#c0b6db", "#a093bc", "#87789f"]);
+    return;
+  }
   if (item.type === "person") {
     person();
     return;
@@ -255,12 +265,12 @@ function objectDraw(ctx, item, cam, proj, scale, simple = false) {
     draw(k * item.pitch);
   }
 }
-export function drawThumb(canvas, type) {
+export function drawThumb(canvas, type, dimensions = defaults[type]) {
   const { ctx, w, h } = surface(canvas);
   if (!w || !h) return;
   const item = {
     type,
-    ...defaults[type],
+    ...dimensions,
     count: 1,
     angle: type === "person" ? 12 : 0,
     x: 0,
@@ -287,12 +297,12 @@ export function drawThumb(canvas, type) {
   ellipse(ctx, ox, oy + 1, w * 0.27, h * 0.065, "rgba(67,88,105,.09)");
   objectDraw(ctx, item, cam, p, scale);
 }
-export function drawScene(canvas, project, selected) {
+export function drawScene(canvas, project, selected, options = {}) {
   const { ctx, w, h } = surface(canvas);
   if (!w || !h) return;
   const { room: r, view: v } = project,
     plan = v.mode === "2d",
-    cam = camera(v.angle, plan);
+    cam = camera(v.angle, plan, v.elevation);
   const rw = r.width,
     rd = r.depth,
     high = r.kind === "classroom" && !plan ? 1.95 : 0;
@@ -307,6 +317,10 @@ export function drawScene(canvas, project, selected) {
     cam.project(x, y, -0.16),
     cam.project(x, y, high),
   ]);
+  const gap = Math.min(0.55, Math.min(rw, rd) * 0.13) + (plan ? 0.04 : 0);
+  const dimX = plan || cam.s > 0 ? rw + gap : -gap,
+    dimY = plan || cam.c > 0 ? rd + gap : -gap;
+  if (plan && v.dims) ext.push(cam.project(dimX, 0), cam.project(0, dimY));
   if (!plan)
     for (const i of project.items)
       if (stackHeight(i) > high)
@@ -320,12 +334,15 @@ export function drawScene(canvas, project, selected) {
   const insetX = w < 500 ? 28 : Math.min(92, w * 0.095),
     insetY = h < 350 ? 39 : Math.min(78, h * 0.13);
   const scale =
+    options.fixedFrame?.scale ??
     Math.min(
       (w - 2 * insetX) / (xmax - xmin),
       (h - 2 * insetY) / (ymax - ymin),
     ) * v.zoom;
-  const ox = w / 2 - ((xmin + xmax) * scale) / 2 + v.panX * w;
+  const ox =
+    options.fixedFrame?.ox ?? w / 2 - ((xmin + xmax) * scale) / 2 + v.panX * w;
   const oy =
+    options.fixedFrame?.oy ??
     h / 2 - ((ymin + ymax) * scale) / 2 + v.panY * h + (h > 430 ? 5 : 0);
   const project2 = (x, y, z = 0) => {
     const [u, t] = cam.project(x, y, z);
@@ -498,12 +515,9 @@ export function drawScene(canvas, project, selected) {
     ctx.restore();
   }
   if (v.dims) {
-    const gap = Math.min(0.55, Math.min(rw, rd) * 0.13) + (plan ? 0.04 : 0);
-    const x = plan || cam.s > 0 ? rw + gap : -gap,
-      y = plan || cam.c > 0 ? rd + gap : -gap;
     const f = (n) => (Number.isInteger(n) ? n.toFixed(1) : String(n));
-    dimension([0, y], [rw, y], f(rw) + " m");
-    dimension([x, 0], [x, rd], f(rd) + " m");
+    dimension([0, dimY], [rw, dimY], f(rw) + " m");
+    dimension([dimX, 0], [dimX, rd], f(rd) + " m");
   }
   const ordered = [...project.items].sort(
     (a, b) => cam.depth(a.x, a.y) - cam.depth(b.x, b.y),
@@ -541,11 +555,30 @@ export function drawScene(canvas, project, selected) {
       );
       ctx.restore();
     }
-    objectDraw(ctx, item, cam, project2, scale, ordered.length > 150);
-    const coords = base.flatMap(([x, y]) => [
-      project2(x, y),
-      project2(x, y, stackHeight(item)),
-    ]);
+    let coords;
+    if (item.layers) {
+      coords = [];
+      for (const level of physicalLevels(item)) {
+        objectDraw(
+          ctx,
+          level,
+          cam,
+          (x, y, z = 0) => project2(x, y, level.z + z),
+          scale,
+        );
+        for (const [x, y] of corners(level))
+          coords.push(
+            project2(x, y, level.z),
+            project2(x, y, level.z + level.height),
+          );
+      }
+    } else {
+      objectDraw(ctx, item, cam, project2, scale, ordered.length > 150);
+      coords = base.flatMap(([x, y]) => [
+        project2(x, y),
+        project2(x, y, stackHeight(item)),
+      ]);
+    }
     hits.push({ id: item.id, polygon: hull(coords) });
     if (plan && item.count > 1) {
       const [x, y] = project2(item.x, item.y);
@@ -557,10 +590,67 @@ export function drawScene(canvas, project, selected) {
       ctx.fillText(item.count, x, y);
     }
   }
+  if (plan) {
+    for (const stroke of project.memos) {
+      const pts = stroke.points.map(([x, y]) => project2(x, y)),
+        size = stroke.width * scale;
+      if (pts.length === 1)
+        ellipse(ctx, ...pts[0], size / 2, size / 2, stroke.color);
+      else path(ctx, pts, null, stroke.color, size);
+    }
+  }
+  const target = hits.find((h) => h.id === options.target);
+  if (target) {
+    ctx.save();
+    ctx.setLineDash([5, 3]);
+    path(
+      ctx,
+      [...target.polygon, target.polygon[0]],
+      "rgba(35,135,99,.16)",
+      "#19744d",
+      2.5,
+    );
+    ctx.restore();
+  }
+  let handle = null;
+  const item = selected && project.items.find((i) => i.id === selected);
+  if (item && options.handles !== false) {
+    const z = stackHeight(item),
+      center = project2(item.x, item.y, z);
+    const angle = rad(item.angle),
+      dir = project2(item.x + Math.cos(angle), item.y + Math.sin(angle), z);
+    const len = Math.hypot(dir[0] - center[0], dir[1] - center[1]);
+    const dx = (dir[0] - center[0]) / len,
+      dy = (dir[1] - center[1]) / len;
+    const extent = Math.max(
+      ...hits
+        .find((h) => h.id === selected)
+        .polygon.map(([x, y]) => (x - center[0]) * dx + (y - center[1]) * dy),
+    );
+    const reach = Math.max(36, extent + 26);
+    let x = center[0] + dx * reach,
+      y = center[1] + dy * reach;
+    const visibleCenter =
+      center[0] >= 0 && center[0] <= w && center[1] >= 0 && center[1] <= h;
+    if (visibleCenter && (x < 23 || x > w - 23 || y < 23 || y > h - 23)) {
+      x = Math.max(23, Math.min(w - 23, center[0] - dx * reach));
+      y = Math.max(23, Math.min(h - 23, center[1] - dy * reach));
+    }
+    handle = { x, y, center };
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    path(ctx, [center, [x, y]], null, "#245fce", 1.7);
+    ctx.restore();
+    ellipse(ctx, ...center, 3, 3, "#245fce");
+  }
   return {
     world,
-    hit: (x, y) => hits.findLast((i) => contains(i.polygon, x, y))?.id,
+    screen: project2,
+    handle,
+    hit: (x, y, accept = () => true) =>
+      hits.findLast((i) => accept(i.id) && contains(i.polygon, x, y))?.id,
     scale,
+    frame: { scale, ox, oy },
   };
 }
 function hull(pts) {

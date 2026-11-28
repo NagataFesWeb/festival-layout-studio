@@ -960,7 +960,7 @@ kbd {
     padding: 12px 18px;
   }
 }
-@media (max-width: 760px) {
+@media (max-width: 760px), (pointer: coarse) and (max-height: 550px) {
   .appbar {
     height: 55px;
     gap: 10px;
@@ -1215,4 +1215,261 @@ kbd {
 }
 button {
   touch-action: manipulation;
+}
+#rotate-handle {
+  position: absolute;
+  z-index: 1;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  color: #245fce;
+  touch-action: none;
+  cursor: grab;
+  background: transparent;
+}
+#rotate-handle::before {
+  content: "";
+  position: absolute;
+  inset: 7px;
+  border-radius: 50%;
+  background: white;
+  border: 2px solid #245fce;
+  box-shadow: 0 1px 4px #26446635;
+}
+#rotate-handle .icon {
+  position: relative;
+  width: 17px;
+  height: 17px;
+}
+#rotate-handle:active {
+  cursor: grabbing;
+}
+.floating {
+  z-index: 2;
+}
+#gesture-label {
+  position: absolute;
+  bottom: 19px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #1e5747;
+  color: white;
+  border-radius: 6px;
+  padding: 7px 11px;
+  pointer-events: none;
+  font-size: 13px;
+  z-index: 2;
+  white-space: nowrap;
+}
+#memo-tool {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 600;
+}
+#ink-tools {
+  top: 66px;
+  right: 19px;
+  display: flex;
+  align-items: center;
+  padding: 4px;
+  gap: 3px;
+}
+#ink-tools button.active {
+  color: var(--primary);
+  background: var(--wash);
+}
+.ink-colors {
+  display: flex;
+  border-inline: 1px solid var(--line);
+  padding: 0 4px;
+}
+.ink-colors button {
+  width: 29px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+}
+.ink-colors button::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  border: 2px solid white;
+  outline: 1px solid transparent;
+  border-radius: 50%;
+  background: var(--ink-color);
+}
+.ink-colors button[aria-pressed="true"]::before {
+  outline-color: var(--ink-color);
+}
+[data-color="#255fc2"] {
+  --ink-color: #255fc2;
+}
+[data-color="#b34c43"] {
+  --ink-color: #b34c43;
+}
+[data-color="#283a4e"] {
+  --ink-color: #283a4e;
+}
+#ink-done {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--primary);
+  padding: 7px;
+}
+#scene.inking {
+  cursor: crosshair;
+}
+.box .swatch {
+  background: #9685b3;
+}
+.thumb.box {
+  background: #f2eff7;
+}
+.part-copy b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inspector h2 {
+  overflow-wrap: anywhere;
+}
+.new-part {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 10px;
+  width: 100%;
+  min-height: 38px;
+  border: 1px dashed #b4c4d9;
+  border-radius: 7px;
+  color: var(--primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+.new-part:hover {
+  background: var(--wash);
+}
+.new-part .icon {
+  width: 15px;
+}
+@media (max-width: 760px), (pointer: coarse) and (max-height: 550px) {
+  .view-tools .icon-btn,
+  .zoom-tools .icon-btn,
+  #ink-tools .icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+  .view-switch button {
+    min-height: 40px;
+  }
+  .icon-btn,
+  .part,
+  .tab,
+  .display-row,
+  .mini-action,
+  .help,
+  .new-part,
+  .button,
+  #ink-done {
+    min-height: 42px;
+  }
+  .history .icon-btn {
+    width: 34px;
+  }
+  .part-copy b {
+    font-size: 15px;
+  }
+  #ink-tools {
+    top: 67px;
+    right: 10px;
+  }
+  .ink-colors button {
+    height: 40px;
+    width: 34px;
+  }
+  #gesture-label {
+    bottom: 67px;
+  }
+  .field input,
+  .field select,
+  .zone-top select {
+    font-size: 16px;
+  }
+  .stat.box {
+    flex: 1.25;
+  }
+}
+@media (max-width: 430px) {
+  .view-switch .icon {
+    display: none;
+  }
+  .view-switch button {
+    gap: 4px;
+    padding: 0 8px;
+  }
+  .stat {
+    padding-left: 7px;
+  }
+}
+@media (max-width: 355px) {
+  .view-switch button {
+    padding: 0 5px;
+  }
+  .stat strong {
+    font-size: 20px;
+  }
+  .stat small {
+    margin-left: 2px;
+  }
+}
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 550px) {
+  .appbar {
+    height: 45px;
+  }
+  #workspace {
+    height: calc(100dvh - 45px);
+  }
+  .projectbar {
+    min-height: 43px;
+    padding: 3px 12px;
+  }
+  .project-info {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .projectbar h1 {
+    margin: 0;
+    font-size: 17px;
+  }
+  .inventory {
+    min-height: 45px;
+    padding: 3px 8px;
+  }
+  .stat > div {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .stat strong {
+    font-size: 20px;
+  }
+  .statusline {
+    height: 20px;
+  }
+  #sidebar {
+    bottom: 65px;
+  }
+  .drawer #drawer-shade {
+    bottom: 65px;
+  }
 }

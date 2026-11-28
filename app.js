@@ -1,5 +1,6 @@
 import {
   KEY,
+  LEGACY_KEY,
   makeProject,
   makeItem,
   types,
@@ -11,12 +12,17 @@ import {
   placementIssue,
   stackHeight,
   validateProject,
-} from "./model.js";
-import { drawScene, drawThumb } from "./drawing.js";
+  isFurniture,
+  resizePile,
+  physicalLevels,
+  normalizeAngle,
+} from "./model.js?v=2";
+import { drawScene, drawThumb } from "./drawing.js?v=2";
+import { installGestures } from "./gestures.js?v=2";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
-  '<svg class="icon" aria-hidden="true"><use href="icons.svg#' +
+  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=2#' +
   name +
   '"></use></svg>';
 for (const el of document.querySelectorAll("[data-icon]"))
@@ -53,7 +59,8 @@ let project = makeProject(),
   tool = "select",
   geometry,
   frame = 0,
-  gesture = null;
+  interaction = null,
+  inkColor = "#255fc2";
 let saveProblem = false,
   loadProblem = false,
   toastTimeout,
@@ -61,8 +68,12 @@ let saveProblem = false,
 const back = [],
   forward = [];
 try {
-  const raw = localStorage.getItem(KEY);
-  if (raw) project = validateProject(JSON.parse(raw));
+  const current = localStorage.getItem(KEY);
+  const raw = current ?? localStorage.getItem(LEGACY_KEY);
+  if (raw) {
+    project = validateProject(JSON.parse(raw));
+    if (!current) save();
+  }
 } catch {
   loadProblem = true;
 }
@@ -94,7 +105,9 @@ function snapshot() {
 function remember(before) {
   if (before === snapshot()) return false;
   back.push(before);
-  if (back.length > 45) back.shift();
+  let chars = back.reduce((n, s) => n + s.length, 0);
+  while (back.length > 1 && (back.length > 45 || chars > 8_000_000))
+    chars -= back.shift().length;
   forward.length = 0;
   save();
   return true;
@@ -115,7 +128,9 @@ function history(from, to) {
   render();
 }
 const getSelected = () => project.items.find((i) => i.id === selected);
-const small = () => window.matchMedia("(max-width:760px)").matches;
+const drawerQuery =
+  "(max-width:760px), (pointer:coarse) and (max-height:550px)";
+const small = () => window.matchMedia(drawerQuery).matches;
 function drawer(open) {
   const visible = Boolean(open) && small();
   document.body.classList.toggle("drawer", visible);
@@ -125,7 +140,16 @@ function paint() {
   if (frame) return;
   frame = requestAnimationFrame(() => {
     frame = 0;
-    geometry = drawScene($("scene"), project, selected);
+    geometry = drawScene($("scene"), project, selected, interaction?.options());
+    const handle = $("rotate-handle"),
+      h = geometry?.handle;
+    handle.hidden = !h;
+    if (h) {
+      handle.style.left = h.x + "px";
+      handle.style.top = h.y + "px";
+    }
+    $("zoom-level").textContent = Math.round(project.view.zoom * 100) + "%";
+    renderAxis();
   });
 }
 function renderAxis() {
@@ -173,6 +197,8 @@ function renderMain() {
   const { room, view } = project,
     t = totals(project),
     area = project.zones.length;
+  if (view.mode === "3d" && (tool === "pen" || tool === "erase"))
+    tool = "select";
   $("project-name").textContent = room.name;
   $("room-kind").textContent = room.kind === "classroom" ? "教室" : "屋外";
   $("room-icon").innerHTML = icon(
@@ -180,12 +206,16 @@ function renderMain() {
   );
   $("room-size").textContent =
     meters(room.width) + " × " + meters(room.depth) + " m";
-  for (const type of types) $(type + "-total").textContent = format(t[type]);
+  for (const type of [...types, "box"])
+    $(type + "-total").textContent = format(t[type]);
+  $("box-stat").hidden = !t.box;
   $("tape-total").textContent = format(t.tape, 3);
   $("tape-settings").title =
-    "固定 " +
-    t.anchors +
-    " 箇所・予備 " +
+    "上に積んだ机 " +
+    t.deskSteps +
+    " 台・椅子 " +
+    t.chairSteps +
+    " 脚・予備 " +
     project.tape.extraPercent +
     "% 込み・" +
     t.rolls +
@@ -199,15 +229,39 @@ function renderMain() {
     $(id).classList.toggle("active", active);
     $(id).setAttribute("aria-pressed", active);
   }
-  $("orbit").disabled = view.mode === "2d";
+  const memo = tool === "pen" || tool === "erase";
+  $("orbit").hidden = view.mode === "2d";
+  $("memo-tool").hidden = view.mode !== "2d";
+  $("ink-tools").hidden = !memo;
+  for (const [id, on] of [
+    ["memo-tool", memo],
+    ["ink-pen", tool === "pen"],
+    ["ink-eraser", tool === "erase"],
+  ]) {
+    $(id).classList.toggle("active", on);
+    $(id).setAttribute("aria-pressed", on);
+  }
+  for (const b of document.querySelectorAll("[data-color]"))
+    b.setAttribute(
+      "aria-pressed",
+      b.dataset.color === inkColor && tool === "pen",
+    );
+  $("scene").classList.toggle("inking", memo);
   $("zoom-level").textContent = Math.round(view.zoom * 100) + "%";
   $("zoom-out").disabled = view.zoom <= 0.4;
   $("zoom-in").disabled = view.zoom >= 5;
   $("undo").disabled = !back.length;
   $("redo").disabled = !forward.length;
   $("scene").classList.toggle("panning", tool === "pan");
-  $("view-status").textContent =
-    view.mode === "2d" ? "平面図" : "アイソメトリック表示";
+  $("view-status").textContent = memo
+    ? tool === "pen"
+      ? "メモ · 指で描く"
+      : "消しゴム · 線をなぞる"
+    : tool === "pan"
+      ? "ドラッグで画面移動"
+      : view.mode === "2d"
+        ? "余白をドラッグして移動"
+        : "余白をドラッグして視点回転";
   $("snap-status").innerHTML =
     icon("magnet") + (view.snap ? "スナップ 10 cm" : "スナップ オフ");
   $("mobile-parts").querySelector("span").textContent = selected
@@ -255,7 +309,15 @@ function partsPanel() {
           "</button>",
       )
       .join("") +
-    '</div><p class="section-note">クリックで追加、ドラッグで移動</p></section>' +
+    project.parts
+      .map(
+        (p) =>
+          `<button class="part" data-part="${escape(p.id)}"><span class="thumb box"><canvas aria-hidden="true" data-thumb="box" data-template="${escape(p.id)}"></canvas></span><span class="part-copy"><b>${escape(p.name)}</b><small>${format(p.width)} × ${format(p.depth)} × ${format(p.height)} m</small></span>${icon("plus")}</button>`,
+      )
+      .join("") +
+    '</div><button class="new-part" data-action="new-part">' +
+    icon("plus") +
+    "独自パーツを作成</button></section>" +
     '<section class="side-section"><div class="section-head"><h2>表示・操作設定</h2></div>' +
     displayRows
       .map(
@@ -273,16 +335,21 @@ function partsPanel() {
     "</section>"
   );
 }
+function partName(item) {
+  return item.type === "box"
+    ? (project.parts.find((p) => p.id === item.partId)?.name ?? names.box)
+    : names[item.type];
+}
 function itemName(item) {
   let n = 0;
   for (const i of project.items) {
     if (i.type === item.type) n++;
     if (i.id === item.id) break;
   }
-  return names[item.type] + " " + String(n).padStart(2, "0");
+  return partName(item) + " " + String(n).padStart(2, "0");
 }
 function listPanel(issues = false) {
-  const counts = { desk: 0, chair: 0, person: 0 };
+  const counts = { desk: 0, chair: 0, person: 0, box: 0 };
   const list = project.items
     .map((i) => {
       const n = ++counts[i.type],
@@ -295,11 +362,11 @@ function listPanel(issues = false) {
         '" data-select="' +
         escape(i.id) +
         '"><span class="swatch"></span>' +
-        names[i.type] +
+        escape(partName(i)) +
         " " +
         String(n).padStart(2, "0") +
         "<small>" +
-        (warning || format(i.count) + " " + units[i.type]) +
+        (warning || (i.count > 1 ? i.count + " 段" : "1 " + units[i.type])) +
         "</small></button>"
       );
     })
@@ -313,7 +380,7 @@ function listPanel(issues = false) {
   );
 }
 function inspector(i) {
-  const furniture = i.type !== "person",
+  const furniture = isFurniture(i.type),
     f = (label, k, min, max, step = "any") =>
       numberField(label, k, i[k], min, max, step);
   const warning = placementIssue(project, i);
@@ -321,9 +388,9 @@ function inspector(i) {
     '<section class="side-section inspector"><button class="crumb" data-action="parts">' +
     icon("component") +
     'パーツライブラリへ</button><div class="section-head"><h2>' +
-    itemName(i) +
+    escape(itemName(i)) +
     "</h2>" +
-    icon(furniture ? "box" : "person-standing") +
+    icon(i.type === "person" ? "person-standing" : "box") +
     "</div>" +
     '<p class="issue-note" ' +
     (warning ? "" : "hidden") +
@@ -337,7 +404,9 @@ function inspector(i) {
     f("Y 座標 (m)", "y", -1000, 1000) +
     f("回転 (°)", "angle", -360, 360) +
     "</div></fieldset>" +
-    '<fieldset><legend>パーツ寸法</legend><div class="fields">' +
+    "<fieldset><legend>" +
+    (i.layers ? "下段の寸法" : "パーツ寸法") +
+    '</legend><div class="fields">' +
     f("幅 (m)", "width", 0.05, 20) +
     f("奥行 (m)", "depth", 0.05, 20) +
     f(i.type === "person" ? "身長 (m)" : "高さ (m)", "height", 0.05, 10) +
@@ -348,9 +417,17 @@ function inspector(i) {
         f("1段の高さ増分 (m)", "pitch", 0, 10) +
         '</div><div class="stack-result">全高 <b>' +
         format(stackHeight(i), 3) +
-        " m</b></div></fieldset>" +
+        " m</b></div>" +
+        (i.layers
+          ? '<p class="section-note">下から · ' +
+            physicalLevels(i)
+              .map((l) => names[l.type])
+              .join("、") +
+            "</p>"
+          : "") +
+        "</fieldset>" +
         '<fieldset><legend>固定テープ</legend><div class="fields">' +
-        f("この山の固定箇所数", "anchors", 0, 500, 1) +
+        f("追加の固定箇所数", "anchors", 0, 500, 1) +
         "</div></fieldset>"
       : "") +
     '<div class="row-actions"><button class="mini-action" data-action="rotate">' +
@@ -362,6 +439,14 @@ function inspector(i) {
     "削除</button></div></section>"
   );
 }
+function thumbnails() {
+  for (const c of document.querySelectorAll("[data-thumb]"))
+    drawThumb(
+      c,
+      c.dataset.thumb,
+      project.parts.find((p) => p.id === c.dataset.template),
+    );
+}
 function renderSide() {
   const i = getSelected();
   if (!i) selected = null;
@@ -372,8 +457,7 @@ function renderSide() {
     : panel === "parts"
       ? partsPanel()
       : listPanel(panel === "issues");
-  for (const c of document.querySelectorAll("[data-thumb]"))
-    drawThumb(c, c.dataset.thumb);
+  thumbnails();
 }
 function render() {
   renderMain();
@@ -396,7 +480,7 @@ function locate(type, template) {
     type,
     room.width / 2,
     room.depth / 2,
-    template ? { ...template, id: crypto.randomUUID() } : {},
+    template ? { ...structuredClone(template), id: crypto.randomUUID() } : {},
   );
   const spanX = Math.min(room.width / 2, base.width / 2),
     spanY = Math.min(room.depth / 2, base.depth / 2);
@@ -412,9 +496,7 @@ function locate(type, template) {
   const occupied = project.items.map(bounds);
   const positions = [],
     step = Math.max(0.25, Math.max(room.width, room.depth) / 45);
-  const origin = template
-    ? [template.x, template.y]
-    : [room.width / 2, room.depth / 2];
+  const origin = [template?.x ?? room.width / 2, template?.y ?? room.depth / 2];
   for (let y = spanY; y <= room.depth - spanY + 0.001; y += step)
     for (let x = spanX; x <= room.width - spanX + 0.001; x += step)
       positions.push([x, y]);
@@ -442,20 +524,21 @@ function locate(type, template) {
   [base.x, base.y] = fallback ?? [room.width / 2, room.depth / 2];
   return base;
 }
-function add(type, template) {
+function add(type, template, newPart = null) {
   if (project.items.length >= 500) {
     tell("1ファイルにつき500配置まで追加できます");
     return;
   }
   const i = locate(type, template);
   update(() => {
+    if (newPart) project.parts.push(newPart);
     project.items.push(i);
     selected = i.id;
     panel = "parts";
     tool = "select";
   });
   drawer(false);
-  tell(template ? "複製しました" : names[type] + "を追加しました");
+  tell(template?.id ? "複製しました" : partName(i) + "を追加しました");
 }
 function remove() {
   const i = getSelected();
@@ -495,6 +578,11 @@ $("side-content").addEventListener("click", (e) => {
   const b = e.target.closest("button");
   if (!b) return;
   if (b.dataset.add) add(b.dataset.add);
+  if (b.dataset.part) {
+    const p = project.parts.find((p) => p.id === b.dataset.part);
+    if (p) addBox(p);
+  }
+  if (b.dataset.action === "new-part") customDialog();
   if (b.dataset.select) select(b.dataset.select);
   switch (b.dataset.action) {
     case "parts":
@@ -526,6 +614,12 @@ $("side-content").addEventListener("change", (e) => {
     return;
   }
   const before = snapshot();
+  if (el.name === "count") {
+    resizePile(i, el.valueAsNumber);
+    remember(before);
+    render();
+    return;
+  }
   i[el.name] = round(el.valueAsNumber);
   el.value = i[el.name];
   remember(before);
@@ -540,7 +634,23 @@ $("side-content").addEventListener("change", (e) => {
 $("undo").onclick = () => history(back, forward);
 $("redo").onclick = () => history(forward, back);
 $("view-2d").onclick = () => viewChange({ mode: "2d", panX: 0, panY: 0 });
-$("view-3d").onclick = () => viewChange({ mode: "3d", panX: 0, panY: 0 });
+$("view-3d").onclick = () => {
+  if (tool === "pen" || tool === "erase") tool = "select";
+  viewChange({ mode: "3d", panX: 0, panY: 0 });
+};
+$("memo-tool").onclick = () => {
+  selected = null;
+  changeTool(tool === "pen" || tool === "erase" ? "select" : "pen");
+  renderSide();
+};
+$("ink-pen").onclick = () => changeTool("pen");
+$("ink-eraser").onclick = () => changeTool("erase");
+$("ink-done").onclick = () => changeTool("select");
+for (const b of document.querySelectorAll("[data-color]"))
+  b.onclick = () => {
+    inkColor = b.dataset.color;
+    changeTool("pen");
+  };
 $("orbit").onclick = () =>
   viewChange({ angle: (project.view.angle + 90) % 360 });
 $("fit").onclick = () => viewChange({ zoom: 1, panX: 0, panY: 0 });
@@ -554,85 +664,37 @@ $("issue-chip").onclick = () => {
 };
 
 const canvas = $("scene");
-function local(e) {
-  const r = canvas.getBoundingClientRect();
-  return [e.clientX - r.left, e.clientY - r.top];
-}
-canvas.addEventListener("pointerdown", (e) => {
-  if (!geometry || gesture || e.button > 1) return;
-  const [x, y] = local(e),
-    pan = tool === "pan" || e.button === 1 || e.shiftKey,
-    id = !pan && geometry.hit(x, y);
-  const item = project.items.find((i) => i.id === id);
-  gesture = {
-    pointer: e.pointerId,
-    x,
-    y,
-    point: geometry.world(x, y),
-    world: geometry.world,
-    pan,
-    id,
-    before: snapshot(),
-    moved: false,
-    startX: item?.x,
-    startY: item?.y,
-    panX: project.view.panX,
-    panY: project.view.panY,
-  };
-  canvas.setPointerCapture(e.pointerId);
-  canvas.focus({ preventScroll: true });
-  if (id) select(id);
-  else if (!pan) showParts();
-});
-canvas.addEventListener("pointermove", (e) => {
-  const g = gesture;
-  if (!g || e.pointerId !== g.pointer) return;
-  const [x, y] = local(e);
-  if (Math.hypot(x - g.x, y - g.y) < 3 && !g.moved) return;
-  g.moved = true;
-  canvas.classList.add("dragging");
-  if (g.pan) {
-    project.view.panX = bounded(
-      g.panX + (x - g.x) / canvas.clientWidth,
-      -10,
-      10,
-    );
-    project.view.panY = bounded(
-      g.panY + (y - g.y) / canvas.clientHeight,
-      -10,
-      10,
-    );
-  } else if (g.id) {
-    const item = getSelected(),
-      [wx, wy] = g.world(x, y);
-    if (!item) return;
-    const snap = (n) =>
-      bounded(
-        round(project.view.snap ? Math.round(n * 10) / 10 : n),
-        -1000,
-        1000,
-      );
-    item.x = snap(g.startX + wx - g.point[0]);
-    item.y = snap(g.startY + wy - g.point[1]);
-  }
-  paint();
-});
-function endGesture(e) {
-  if (!gesture || e.pointerId !== gesture.pointer) return;
-  const g = gesture;
-  gesture = null;
-  canvas.classList.remove("dragging");
-  if (g.moved) {
-    if (g.pan) save();
-    else remember(g.before);
+interaction = installGestures({
+  canvas,
+  handle: $("rotate-handle"),
+  state: () => ({ project, selected, tool, geometry, inkColor }),
+  paint,
+  tell,
+  select: (id) => (id ? select(id) : showParts()),
+  restore: (json, selection) => {
+    project = JSON.parse(json);
+    selected = selection;
     render();
-  }
-}
-canvas.addEventListener("pointerup", endGesture);
-canvas.addEventListener("pointercancel", endGesture);
-canvas.addEventListener("lostpointercapture", endGesture);
+  },
+  commit: (before) => {
+    remember(before);
+    render();
+  },
+  saveView: () => {
+    save();
+    renderMain();
+  },
+  rotate90: rotateItem,
+  label: (text) => {
+    const el = $("gesture-label");
+    if (el.textContent !== text) el.textContent = text;
+    el.hidden = !text;
+  },
+});
 canvas.addEventListener("dblclick", (e) => {
-  const id = geometry?.hit(...local(e));
+  if (tool !== "select") return;
+  const rect = canvas.getBoundingClientRect(),
+    id = geometry?.hit(e.clientX - rect.left, e.clientY - rect.top);
   if (id) {
     select(id);
     drawer(true);
@@ -642,6 +704,7 @@ canvas.addEventListener(
   "wheel",
   (e) => {
     e.preventDefault();
+    if (interaction.active()) return;
     zoom(e.deltaY < 0 ? 1.1 : 1 / 1.1);
   },
   { passive: false },
@@ -796,12 +859,50 @@ function roomDialog() {
     );
 }
 $("room-settings").onclick = roomDialog;
+function addBox(part, register = false) {
+  const { width, depth, height } = part;
+  add("box", { partId: part.id, width, depth, height }, register ? part : null);
+}
+function customDialog() {
+  if (project.parts.length >= 100 || project.items.length >= 500) {
+    tell("パーツの登録・配置数が上限に達しています");
+    return;
+  }
+  modal(
+    "独自パーツを作成",
+    '<p>名前と外寸を入力すると、箱形のパーツをライブラリに登録して会場に1個置きます。</p><div class="fields" id="box-fields"><label class="field wide">パーツ名<input name="name" required maxlength="60" placeholder="例：展示台"></label>' +
+      numberField("幅 (m)", "width", 1, 0.05, 20) +
+      numberField("奥行 (m)", "depth", 0.6, 0.05, 20) +
+      numberField("高さ (m)", "height", 0.8, 0.05, 10) +
+      "</div>",
+    cancelButton +
+      '<button type="submit" class="button primary">登録して配置</button>',
+    () => {
+      const inputs = $("box-fields"),
+        name = inputs.querySelector("[name=name]").value.trim();
+      if (!name) {
+        $("dialog-error").textContent = "パーツ名を入力してください。";
+        return;
+      }
+      const dims = Object.fromEntries(
+        [...inputs.querySelectorAll("[type=number]")].map((i) => [
+          i.name,
+          i.valueAsNumber,
+        ]),
+      );
+      addBox({ id: crypto.randomUUID(), name, ...dims }, true);
+      $("dialog").close();
+    },
+  );
+}
 function tapeDialog() {
   const t = project.tape;
   modal(
     "固定テープの見積もり",
-    '<p>机や椅子を選び、ひとまとまりごとに固定箇所数を入力してください。</p><div class="fields" id="tape-fields">' +
-      numberField("1箇所の使用量 (cm)", "lengthCm", t.lengthCm, 0, 1000) +
+    '<p>床の上が1段目です。2段目から、上に載せた家具1個につき下の長さを加算します。</p><div class="fields" id="tape-fields">' +
+      numberField("机を1段積むごと (m)", "deskM", t.deskM, 0, 100) +
+      numberField("椅子を1段積むごと (m)", "chairM", t.chairM, 0, 100) +
+      numberField("追加の固定1箇所 (cm)", "lengthCm", t.lengthCm, 0, 1000) +
       numberField("予備 (%)", "extraPercent", t.extraPercent, 0, 100) +
       numberField("1巻の長さ (m)", "rollM", t.rollM, 0.1, 1000) +
       '</div><div class="calc" id="tape-calc"></div><p class="fixed-note">テープ量は資材の概算です。積み方や固定方法は、実物の仕様と学校の指示に合わせてください。</p>',
@@ -832,9 +933,13 @@ function tapeDialog() {
     }
     const q = totals({ ...project, tape: read() });
     el.innerHTML =
-      "全 " +
-      q.anchors +
-      " 箇所の見積もり<br><b>" +
+      "積んだ机 " +
+      q.deskSteps +
+      " 台・椅子 " +
+      q.chairSteps +
+      " 脚" +
+      (q.anchors ? " ／ 追加固定 " + q.anchors + " 箇所" : "") +
+      "<br><b>" +
       format(q.tape, 3) +
       " m</b>　（" +
       format(q.rolls) +
@@ -847,11 +952,11 @@ $("tape-settings").onclick = tapeDialog;
 $("help").onclick = () =>
   modal(
     "使い方・ショートカット",
-    '<h3>配置を作る</h3><ol class="help-list"><li>会場設定で教室・屋外、寸法、設置できる区画を入力します。「新規作成」で空の会場から始められます。</li><li>パーツを追加し、図の上をドラッグして移動します。配置一覧から選ぶと座標での移動や、寸法・角度の変更ができます。</li><li>机・椅子は段数と、1段追加したときの高さ増分を指定します。使用数には全段が含まれます。</li><li>固定箇所数を入力すると、画面下の固定テープに反映されます。そこを押すとテープの長さと巻数を確認できます。</li><li>「保存」でJSONを書き出し、「読み込み」で会場・配置・表示を復元します。</li></ol><h3>操作</h3><div class="help-keys"><kbd>V / H</kbd>選択 / 画面移動<kbd>R</kbd>選択パーツを90°回転<kbd>矢印</kbd>選択パーツを10 cm移動<kbd>Delete</kbd>選択パーツを削除<kbd>Ctrl / ⌘ + Z</kbd>元に戻す<kbd>ホイール</kbd>拡大・縮小</div>',
+    '<h3>スマホ・マウスの操作</h3><ul class="help-list"><li>立体図の余白をドラッグすると視点が回ります。平面図の余白や手のツールでは画面を移動します。2本指で平行移動と拡大・縮小ができます。</li><li>パーツをタップし、青い回転ハンドルをドラッグして向きを変えます。ハンドルを押すと90°回転します。</li><li>机・椅子を別の机・椅子に重ね、緑色の枠が出たら指を離します。山をドラッグすると一番上の1個だけを運びます。</li><li>平面図の「メモ」で手書きできます。消しゴムは触れた線を消します。</li><li>「独自パーツを作成」で名前と箱の寸法を登録します。同じパーツはライブラリから追加できます。</li><li>画面下の「固定テープ」で机・椅子を積むごとの使用量を決めます。机3段なら上に載せた机2台分です。</li><li>会場設定で実寸と区画を入力できます。「保存」と「読み込み」でメモを含む配置を共有できます。</li></ul><h3>キーボード</h3><div class="help-keys"><kbd>V / H</kbd>選択 / 画面移動<kbd>R</kbd>選択パーツを90°回転<kbd>矢印</kbd>選択パーツを10 cm移動<kbd>Delete</kbd>選択パーツを削除<kbd>Ctrl / ⌘ + Z</kbd>元に戻す<kbd>ホイール</kbd>拡大・縮小</div>',
     '<button type="button" class="button primary" data-close>閉じる</button>',
   );
 function exportFile() {
-  const blob = new Blob([JSON.stringify(project, null, 2) + "\n"], {
+  const blob = new Blob([JSON.stringify(project) + "\n"], {
       type: "application/json",
     }),
     url = URL.createObjectURL(blob),
@@ -896,6 +1001,10 @@ document.addEventListener("keydown", (e) => {
     e.target.closest('input,select,textarea,[contenteditable="true"]')
   )
     return;
+  if (interaction.active()) {
+    if (e.key === "Escape") interaction.cancel();
+    return;
+  }
   const k = e.key.toLowerCase(),
     mod = e.ctrlKey || e.metaKey;
   if (mod && k === "z") {
@@ -944,12 +1053,9 @@ document.addEventListener("keydown", (e) => {
 });
 new ResizeObserver(() => {
   paint();
-  for (const c of document.querySelectorAll("[data-thumb]"))
-    drawThumb(c, c.dataset.thumb);
+  thumbnails();
 }).observe($("drawing-area"));
-window
-  .matchMedia("(max-width:760px)")
-  .addEventListener("change", () => drawer(false));
+window.matchMedia(drawerQuery).addEventListener("change", () => drawer(false));
 saveStatus();
 render();
 if (loadProblem)
