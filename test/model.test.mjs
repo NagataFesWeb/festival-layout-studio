@@ -11,6 +11,7 @@ import {
   setPose,
   supportPoint,
   clothSurface,
+  clothDropContacts,
   rimHeight,
   curtainAcross,
   seatOn,
@@ -251,23 +252,50 @@ test("a rotated corner under the width of a sheet supports it, while distant fur
   const far = makeItem("desk", 7, 3, { height: 2 });
   const surface = clothSurface(cloth, supportGraph([cloth, base, side, far]));
   assert.deepEqual(new Set(surface.contacts), new Set([side.id, base.id]));
-  assert.ok(
-    surface.points.some(
-      ([x, y, z]) =>
-        Math.abs(z - 0.7) < 1e-6 &&
-        Math.abs(x - base.x) < 0.3 &&
-        Math.abs(y - base.y) < 0.24,
-    ),
-  );
-  assert.ok(
-    surface.points.some(
-      ([x, y, z]) =>
-        Math.abs(z - 0.75) < 1e-6 &&
-        Math.abs(x - side.x) < 0.3 &&
-        Math.abs(y - side.y) < 0.24,
-    ),
-  );
+  // The centre may be inside a single large face rather than at a vertex.
+  const area = (a, b, x, y) =>
+    (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+  for (const desk of [base, side]) {
+    assert.ok(
+      surface.faces.some((face) => {
+        const p = face.map((i) => surface.points[i]);
+        return (
+          p.every((v) => Math.abs(v[2] - desk.height) < 1e-6) &&
+          area(p[0], p[1], p[2][0], p[2][1]) > 1e-8 &&
+          p.every((v, k) => area(v, p[(k + 1) % 3], desk.x, desk.y) >= -1e-8)
+        );
+      }),
+      "the sheet rests on the centre of each top",
+    );
+  }
   assert.ok(!surface.beneath.includes(far.id));
+});
+test("sheets use a few panels and are rebuilt only when the nearby support geometry changes", () => {
+  const base = makeItem("desk", 2, 2),
+    top = makeItem("desk", 2, 2, { on: base.id });
+  const cloth = makeItem("curtain", 2, 2, { on: top.id, angle: 20 });
+  const other = makeItem("desk", 12, 8);
+  const items = [base, top, cloth, other];
+  const surface = () => clothSurface(cloth, supportGraph(items));
+  const original = surface();
+  assert.ok(original.faces.length < 100);
+  other.x += 1;
+  assert.equal(surface(), original);
+  base.height += 0.2;
+  assert.ok(Math.abs(surface().max[2] - original.max[2] - 0.2) < 1e-6);
+  other.x = 3;
+  other.y = 2;
+  other.height = 1.8;
+  assert.ok(surface().contacts.includes(other.id));
+  const graph = supportGraph(items);
+  assert.deepEqual(
+    clothDropContacts(cloth, graph),
+    clothSurface(cloth, graph).contacts,
+  );
+  delete cloth.on;
+  const floor = surface();
+  assert.equal(floor.faces.length, 2);
+  assert.equal(floor.max[2], 0);
 });
 test("a rigid rotated footprint snaps within the edges while preserving travel along a long desk", () => {
   const base = makeItem("desk", 4, 3, { width: 2, depth: 0.6, angle: 90 });

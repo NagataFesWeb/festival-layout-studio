@@ -9,12 +9,12 @@ import {
   keepSharedCloths,
   stackRoot,
   stacksAt,
-  clothSurface,
+  clothDropContacts,
   normalizeAngle,
   MAX_LEVELS,
   MAX_INK_POINTS,
   round,
-} from "./model.js?v=5";
+} from "./model.js?v=6";
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -266,7 +266,6 @@ export function installGestures(ui) {
         const [px, py] = geometry.world(...pt, level);
         const probe = {
           ...item,
-          id: Symbol(),
           x: snap(px),
           y: snap(py),
           on: g.supports.find(
@@ -274,9 +273,7 @@ export function installGestures(ui) {
               round(geometry.graph.levels.get(i.id).z + i.height) === level,
           ).id,
         };
-        const surface = clothSurface(probe, geometry.graph);
-        geometry.graph.cloths.delete(probe.id);
-        const near = surface.contacts
+        const near = clothDropContacts(probe, geometry.graph)
           .map((id) => geometry.graph.byId.get(id))
           .filter((base) => g.eligible.has(base.id));
         if (

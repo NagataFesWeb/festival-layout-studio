@@ -1,4 +1,4 @@
-import { body, extent, nearby, wrapOnBox } from "./shape.js?v=5";
+import { body, extent, nearby, wrapOnBox } from "./shape.js?v=6";
 
 export const KEY = "fesplan.project.v3";
 export const OLD_KEYS = ["fesplan.project.v2", "fesplan.project.v1"];
@@ -305,8 +305,7 @@ function upperRims(spans, length) {
     if (previous && b.lo - previous.hi > 0.002) {
       const gap = b.lo - previous.hi;
       const sag = Math.min(0.24 * gap, Math.sqrt(spare * gap) * 0.35);
-      for (let k = 1; k < 8; k++) {
-        const t = k / 8;
+      for (const t of [0.25, 0.5, 0.75]) {
         rim.push([
           previous.hi + gap * t,
           Math.max(
@@ -439,7 +438,7 @@ function cutAcross(span, y) {
   return { lo, hi: Math.max(hi, lo + 1e-8), top: span.top, id: span.id };
 }
 
-function fabricGeometry(cloth, spans) {
+function fabricGeometry(cloth, spans, contactsOnly = false) {
   const profile = drapeSection(cloth, spans);
   const rim = upperRims(spans, cloth.depth);
   const underneath = spans.filter(
@@ -456,7 +455,6 @@ function fabricGeometry(cloth, spans) {
   ].sort((a, b) => a - b);
   const contact = new Set();
   const width = cloth.width;
-  const divisions = Math.max(5, Math.min(36, Math.ceil(width / 0.065)));
   const points = [],
     faces = [],
     rows = [];
@@ -522,7 +520,8 @@ function fabricGeometry(cloth, spans) {
     return row;
   }
   function addRow(y, z) {
-    rows.push({ y, section: rowAt(y, z), index: new Map() });
+    const section = rowAt(y, z);
+    if (!contactsOnly) rows.push({ y, section, index: new Map() });
   }
   addRow(...profile[0]);
   for (let i = 1; i < profile.length; i++) {
@@ -532,7 +531,7 @@ function fabricGeometry(cloth, spans) {
     const cuts = edges.filter((v) => v > y0 + 1e-7 && v < y - 1e-7);
     let last = y0;
     for (const v of [...cuts, y]) {
-      if (v - last > 0.08) {
+      if (v - last > 0.5 && edges.includes(v)) {
         const mid = (last + v) / 2;
         addRow(mid, z0 + ((z - z0) * (mid - y0)) / (y - y0));
       }
@@ -540,6 +539,7 @@ function fabricGeometry(cloth, spans) {
       last = v;
     }
   }
+  if (contactsOnly) return { contacts: [...contact] };
   function vertex(row, t) {
     if (row.index.has(t)) return row.index.get(t);
     const [x, z] = sampleRow(row.section, t);
@@ -567,10 +567,7 @@ function fabricGeometry(cloth, spans) {
         [b0, b1] = b.section.folds.slice(part, part + 2);
       const span = Math.max(a1 - a0, b1 - b0);
       if (span < 1e-8) continue;
-      const count = Math.max(1, Math.ceil((divisions * span) / width));
-      const stops = new Set(
-        Array.from({ length: count + 1 }, (_, i) => i / count),
-      );
+      const stops = new Set([0, 1]);
       function addBreaks(section, lo, hi) {
         for (const p of section)
           if (p.t > lo + 1e-7 && p.t < hi - 1e-7)
@@ -612,20 +609,20 @@ function overTable(cloth, base, top, spans) {
   const [c, s] = rotate(1, 0, base.angle),
     hw = base.width / 2,
     hd = base.depth / 2;
+  const flare = 0.13,
+    vertical = Math.sqrt(1 - flare * flare);
   function axisCuts(k, r) {
     const values = material.map((p) => p[k]),
       lo = Math.min(...values),
       hi = Math.max(...values);
-    const steps = Math.min(36, Math.max(3, Math.ceil((hi - lo) / 0.095)));
+    // Only the tabletop rims and the turn at the floor change the slope.
     return [
-      ...new Set([
-        ...Array.from(
-          { length: steps + 1 },
-          (_, i) => lo + ((hi - lo) * i) / steps,
-        ),
-        ...[-r - top, -r, r, r + top].filter((v) => v > lo && v < hi),
-      ]),
-    ].sort((a, b) => a - b);
+      lo,
+      ...[-r - top / vertical, -r, 0, r, r + top / vertical].filter(
+        (v) => v > lo && v < hi,
+      ),
+      hi,
+    ];
   }
   function clipped(poly, k, bound, sign) {
     const out = [];
@@ -649,11 +646,7 @@ function overTable(cloth, base, top, spans) {
     const dx = x - u,
       dy = y - v,
       r = Math.hypot(dx, dy);
-    // A slight flare keeps adjacent folds apart on the way to the floor.
-    const flare =
-      0.11 + 0.035 * Math.sin(26 * (Math.abs(dx) > Math.abs(dy) ? v : u));
-    const vertical = Math.sqrt(1 - flare * flare),
-      drop = Math.min(top, r * vertical);
+    const drop = Math.min(top, r * vertical);
     const resting = drop / vertical,
       reach = resting * flare + (r - resting);
     const px = u + (r ? (dx / r) * reach : 0),
@@ -693,9 +686,38 @@ function overTable(cloth, base, top, spans) {
     contacts: [base.id],
   };
 }
+function floorSheet(cloth) {
+  const points = corners(cloth).map(([x, y]) => [x, y, 0]);
+  return {
+    points,
+    faces: [
+      [0, 1, 2],
+      [0, 2, 3],
+    ],
+    ...extent(points),
+    profile: [
+      [-cloth.depth / 2, 0],
+      [cloth.depth / 2, 0],
+    ],
+    contacts: [],
+    beneath: [],
+  };
+}
+
+// Reuse unaffected sheets when another object moves. World height matters
+// here because moving or resizing a lower desk can raise the entire stack.
+const savedSurfaces = new WeakMap();
 export function clothSurface(cloth, graph) {
   graph.cloths ??= new Map();
   if (graph.cloths.has(cloth.id)) return graph.cloths.get(cloth.id);
+  const mesh = resolveCloth(cloth, graph, false);
+  graph.cloths.set(cloth.id, mesh);
+  return mesh;
+}
+export function clothDropContacts(cloth, graph) {
+  return resolveCloth(cloth, graph, true).contacts;
+}
+function resolveCloth(cloth, graph, contactsOnly) {
   const spans = [],
     reach = Math.hypot(cloth.width, cloth.depth) / 2;
   const anchor = graph.byId.get(cloth.on);
@@ -707,43 +729,67 @@ export function clothSurface(cloth, graph) {
     const span = supportSpan(cloth, item, z, id);
     if (span) spans.push(span);
   }
+  const supports = [];
   if (cloth.on)
     for (const part of graph.byId.values()) {
       if (
-        !isSupport(part.type) ||
-        Math.hypot(part.x - cloth.x, part.y - cloth.y) >
+        isSupport(part.type) &&
+        Math.hypot(part.x - cloth.x, part.y - cloth.y) <=
           reach + Math.hypot(part.width, part.depth) / 2
       )
-        continue;
-      const bottom = graph.levels.get(part.id).z;
-      if (part.type === "chair") {
-        // Across the two back posts the fabric climbs from the seat to the
-        // backrest. Most of the seat remains at its actual (lower) height.
-        const ledge = (v, d, w, h) => {
-          const [dx, dy] = rotate(0, part.depth * v, part.angle);
-          add(
-            {
-              ...part,
-              x: part.x + dx,
-              y: part.y + dy,
-              width: part.width * w,
-              depth: part.depth * d,
-            },
-            bottom + part.height * h,
-            part.id,
-          );
-        };
-        ledge(-0.05, 0.84, 0.98, 0.554);
-        ledge(0.414, 0.11, 1, 1);
-        for (let k = 0; k < 5; k++)
-          ledge(
-            0.22 + (k + 0.5) * 0.028,
-            0.028,
-            1,
-            0.554 + (0.446 * (k + 1)) / 5,
-          );
-      } else add(part, bottom + part.height, part.id);
+        supports.push(part);
     }
+  const signature = contactsOnly
+    ? null
+    : JSON.stringify([
+        cloth.on,
+        cloth.x,
+        cloth.y,
+        cloth.angle,
+        cloth.width,
+        cloth.depth,
+        anchoredHeight,
+        ...supports.map((p) => [
+          p.id,
+          p.type,
+          p.x,
+          p.y,
+          p.angle,
+          p.width,
+          p.depth,
+          p.height,
+          graph.levels.get(p.id).z,
+        ]),
+      ]);
+  const saved = savedSurfaces.get(cloth);
+  if (saved?.signature === signature) {
+    return saved.mesh;
+  }
+  for (const part of supports) {
+    const bottom = graph.levels.get(part.id).z;
+    if (part.type === "chair") {
+      // Across the two back posts the fabric climbs from the seat to the
+      // backrest. Most of the seat remains at its actual (lower) height.
+      const ledge = (v, d, w, h) => {
+        const [dx, dy] = rotate(0, part.depth * v, part.angle);
+        add(
+          {
+            ...part,
+            x: part.x + dx,
+            y: part.y + dy,
+            width: part.width * w,
+            depth: part.depth * d,
+          },
+          bottom + part.height * h,
+          part.id,
+        );
+      };
+      ledge(-0.05, 0.84, 0.98, 0.554);
+      ledge(0.414, 0.11, 1, 1);
+      // One intermediate fold carries the fabric up the chair back.
+      ledge(0.32, 0.08, 1, 0.82);
+    } else add(part, bottom + part.height, part.id);
+  }
   const highest = spans.reduce(
     (best, q) => (!best || q.top > best.top ? q : best),
     null,
@@ -759,17 +805,27 @@ export function clothSurface(cloth, graph) {
           ([x, y]) => supportPoint(base, x, y).inside,
         ),
     );
+  if (contactsOnly && (single || !spans.length))
+    return { contacts: single ? [base.id] : [] };
   let result = single
     ? overTable(cloth, base, highest.top, spans)
-    : fabricGeometry(cloth, spans);
+    : spans.length
+      ? fabricGeometry(cloth, spans, contactsOnly)
+      : floorSheet(cloth);
   // If the ends of a short sheet cannot reach either side of a large gap,
   // let it hang from its actual mounting point instead of suspending it.
   if (spans.length && !result.contacts.length) {
     const primary = spans.filter((s) => s.id === anchor?.id);
     if (primary.length && anchor.type !== "chair")
-      result = overTable(cloth, anchor, anchoredHeight, primary);
-    else result = fabricGeometry(cloth, primary);
+      result = contactsOnly
+        ? { contacts: [anchor.id] }
+        : overTable(cloth, anchor, anchoredHeight, primary);
+    else
+      result = primary.length
+        ? fabricGeometry(cloth, primary, contactsOnly)
+        : floorSheet(cloth);
   }
+  if (contactsOnly) return result;
   // Keep the renderer, picking and interference checks on the same surface.
   const solids = single
     ? []
@@ -801,7 +857,7 @@ export function clothSurface(cloth, graph) {
     result.faces = triangles;
     Object.assign(result, extent(result.points));
   }
-  graph.cloths.set(cloth.id, result);
+  savedSurfaces.set(cloth, { signature, mesh: result });
   return result;
 }
 // Orient the length along the selected supports and size a single sheet so

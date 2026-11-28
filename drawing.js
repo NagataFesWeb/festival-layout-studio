@@ -4,8 +4,9 @@ import {
   placementIssue,
   supportGraph,
   clothSurface,
-} from "./model.js?v=5";
-import { interferences } from "./interference.js?v=5";
+} from "./model.js?v=6";
+import { clothFaces } from "./shape.js?v=6";
+import { interferences } from "./interference.js?v=6";
 
 const rad = (n) => (n * Math.PI) / 180;
 const TAU = Math.PI * 2;
@@ -322,63 +323,59 @@ function objectDraw(ctx, item, cam, proj, scale) {
   if (item.type === "desk") desk(0);
   else if (item.type === "chair") chair(0);
 }
-function drawCloth(ctx, item, mesh, cam, screen, layer = "all") {
-  if (!mesh.paint) {
-    const screenPoints = mesh.points.map((p) => screen(...p)),
-      faces = [];
-    const angle = rad(item.angle),
-      c = Math.cos(angle),
-      s = Math.sin(angle);
-    for (const [i, j, k] of mesh.faces) {
-      const a = mesh.points[i],
-        b = mesh.points[j],
-        p = mesh.points[k];
-      const u = b.map((n, i) => n - a[i]),
-        v = p.map((n, i) => n - a[i]);
-      const nx = u[1] * v[2] - u[2] * v[1],
-        ny = u[2] * v[0] - u[0] * v[2],
-        nz = u[0] * v[1] - u[1] * v[0];
-      const normal = Math.hypot(nx, ny, nz);
-      if (normal < 1e-12 || (cam.plan && Math.abs(nz) < 1e-10)) continue;
-      const x = (a[0] + b[0] + p[0]) / 3,
-        y = (a[1] + b[1] + p[1]) / 3,
-        z = (a[2] + b[2] + p[2]) / 3;
-      const vertical = Math.hypot(nx, ny) / normal;
-      const back =
+const clothColors = ["#40434c", "#383b44", "#32353e", "#2a2d36"];
+function projectCloth(mesh, cam, screen) {
+  // Only the screen coordinates and painter's order depend on the camera.
+  const points = mesh.points.map((p) => screen(...p));
+  const faces = [];
+  for (const face of clothFaces(mesh)) {
+    const [nx, ny, nz] = face.normal;
+    if (cam.plan && Math.abs(nz) < 1e-8) continue;
+    const light = 0.35 * nx + 0.5 * ny + 0.8 * nz;
+    const shade =
+      cam.plan || light > 0.56 ? 0 : light > 0.12 ? 1 : light > -0.32 ? 2 : 3;
+    faces.push({
+      indices: face.indices,
+      shade,
+      depth: cam.depth(face.x, face.y),
+      back:
         !cam.plan &&
-        (z < 0.0001 || (Math.abs(nz) < 0.15 * normal && cam.depth(nx, ny) < 0));
-      const across = (x - item.x) * c + (y - item.y) * s,
-        along = -(x - item.x) * s + (y - item.y) * c;
-      const weave = Math.cos(
-        40 *
-          (Math.abs(nx * c + ny * s) > Math.abs(ny * c - nx * s)
-            ? along
-            : across),
-      );
-      const tone = Math.round(
-        60 -
-          15 * vertical +
-          (2 + 6 * vertical) * weave +
-          (4 * (nx * 0.32 + ny * 0.58)) / normal,
-      );
-      faces.push({
-        quad: [screenPoints[i], screenPoints[j], screenPoints[k]],
-        color: "rgb(" + tone + "," + (tone + 3) + "," + (tone + 12) + ")",
-        depth: cam.depth(x, y),
-        back,
-      });
-    }
-    mesh.paint = {
-      screenPoints,
-      faces: faces.sort((a, b) => a.depth - b.depth),
-    };
+        (face.max[2] < 0.0001 ||
+          (Math.abs(nz) < 0.15 && cam.depth(nx, ny) < 0)),
+    });
   }
-  for (const f of mesh.paint.faces) {
-    if ((layer === "back" && !f.back) || (layer === "front" && f.back))
+  if (!cam.plan) faces.sort((a, b) => a.depth - b.depth);
+  return { points, faces };
+}
+function drawCloth(ctx, paint, layer = "all") {
+  let shade = -1;
+  function flush() {
+    if (shade < 0) return;
+    ctx.fillStyle = ctx.strokeStyle = clothColors[shade];
+    ctx.fill();
+    ctx.lineWidth = 0.45;
+    ctx.stroke();
+  }
+  for (const face of paint.faces) {
+    if ((layer === "back" && !face.back) || (layer === "front" && face.back))
       continue;
-    path(ctx, f.quad, f.color, f.color, 0.45);
+    if (face.shade !== shade) {
+      flush();
+      ctx.beginPath();
+      shade = face.shade;
+    }
+    const [i, j, k] = face.indices,
+      a = paint.points[i],
+      b = paint.points[j],
+      c = paint.points[k];
+    const flip = (b[0] - a[0]) * (c[1] - a[1]) < (b[1] - a[1]) * (c[0] - a[0]);
+    ctx.moveTo(...a);
+    ctx.lineTo(...(flip ? c : b));
+    ctx.lineTo(...(flip ? b : c));
+    ctx.closePath();
   }
-  return mesh.paint.screenPoints;
+  flush();
+  return paint.points;
 }
 export function drawThumb(canvas, type, dimensions = defaults[type]) {
   const { ctx, w, h } = surface(canvas);
@@ -424,8 +421,47 @@ export function drawThumb(canvas, type, dimensions = defaults[type]) {
     return [ox + a * scale, oy + b * scale];
   };
   ellipse(ctx, ox, oy + 1, w * 0.27, h * 0.065, "rgba(67,88,105,.09)");
-  if (mesh) drawCloth(ctx, item, mesh, cam, p);
+  if (mesh) drawCloth(ctx, projectCloth(mesh, cam, p));
   else objectDraw(ctx, item, cam, p, scale);
+}
+// Camera changes reuse the support graph and collision report. A snapshot
+// also detects in-place edits made by pointer gestures and numeric inputs.
+const sceneCache = new WeakMap();
+const geometryFields = [
+  "id",
+  "on",
+  "type",
+  "x",
+  "y",
+  "angle",
+  "width",
+  "depth",
+  "height",
+  "pitch",
+];
+function sceneGraph(items) {
+  const cached = sceneCache.get(items);
+  if (
+    cached &&
+    cached.snapshot.length === items.length &&
+    items.every((item, i) => {
+      const row = cached.snapshot[i];
+      return (
+        row.item === item &&
+        geometryFields.every((key, k) => item[key] === row.values[k])
+      );
+    })
+  )
+    return cached.graph;
+  const graph = supportGraph(items);
+  sceneCache.set(items, {
+    graph,
+    snapshot: items.map((item) => ({
+      item,
+      values: geometryFields.map((key) => item[key]),
+    })),
+  });
+  return graph;
 }
 export function drawScene(canvas, project, selected, options = {}) {
   const { ctx, w, h } = surface(canvas);
@@ -442,7 +478,7 @@ export function drawScene(canvas, project, selected, options = {}) {
     [x + ww, y + dd],
     [x, y + dd],
   ];
-  const graph = supportGraph(project.items),
+  const graph = sceneGraph(project.items),
     collisions = interferences(graph);
   let rangeIssues = 0;
   const floor = quad(0, 0, rw, rd);
@@ -659,10 +695,10 @@ export function drawScene(canvas, project, selected, options = {}) {
   const byDepth = (a, b) => cam.depth(a.x, a.y) - cam.depth(b.x, b.y);
   function visit(item) {
     ordered.push(item);
-    for (const child of (graph.children.get(item.id) ?? []).sort(byDepth))
+    for (const child of [...(graph.children.get(item.id) ?? [])].sort(byDepth))
       visit(child);
   }
-  graph.roots.sort(byDepth).forEach(visit);
+  [...graph.roots].sort(byDepth).forEach(visit);
   const positions = new Map(ordered.map((item, n) => [item.id, n]));
   const early = new Map(),
     late = new Map(),
@@ -693,22 +729,23 @@ export function drawScene(canvas, project, selected, options = {}) {
       );
       ctx.restore();
     }
+  const projected = new Map();
+  function paintSheet(item, layer) {
+    if (!projected.has(item.id))
+      projected.set(
+        item.id,
+        projectCloth(clothSurface(item, graph), cam, project2),
+      );
+    return drawCloth(ctx, projected.get(item.id), layer);
+  }
   function drawItem(item) {
     const { z, depth } = graph.levels.get(item.id);
-    const fabric = item.type === "curtain" ? clothSurface(item, graph) : null;
     const base = corners(item);
     const atHeight = (x, y, dz = 0) => project2(x, y, z + dz);
     const top = base.map(([x, y]) => atHeight(x, y, item.height));
     let coords;
-    if (fabric)
-      coords = drawCloth(
-        ctx,
-        item,
-        fabric,
-        cam,
-        project2,
-        scheduled.has(item.id) ? "front" : "all",
-      );
+    if (item.type === "curtain")
+      coords = paintSheet(item, scheduled.has(item.id) ? "front" : "all");
     else {
       objectDraw(ctx, item, cam, atHeight, scale);
       coords = [...base.map(([x, y]) => atHeight(x, y)), ...top];
@@ -753,15 +790,7 @@ export function drawScene(canvas, project, selected, options = {}) {
     }
   ordered.forEach((item, n) => {
     if (!plan)
-      for (const cloth of early.get(n) ?? [])
-        drawCloth(
-          ctx,
-          cloth,
-          clothSurface(cloth, graph),
-          cam,
-          project2,
-          "back",
-        );
+      for (const cloth of early.get(n) ?? []) paintSheet(cloth, "back");
     if (!scheduled.has(item.id) && !floorSheets.has(item.id)) drawItem(item);
     for (const cloth of late.get(n) ?? []) drawItem(cloth);
   });

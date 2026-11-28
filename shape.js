@@ -91,6 +91,36 @@ export function extent(points) {
     }
   return { min, max };
 }
+const faceCache = new WeakMap();
+export function clothFaces(mesh) {
+  if (faceCache.has(mesh)) return faceCache.get(mesh);
+  const faces = [];
+  for (const indices of mesh.faces) {
+    const points = indices.map((i) => mesh.points[i]),
+      [a, b, c] = points;
+    const ux = b[0] - a[0],
+      uy = b[1] - a[1],
+      uz = b[2] - a[2],
+      vx = c[0] - a[0],
+      vy = c[1] - a[1],
+      vz = c[2] - a[2];
+    const nx = uy * vz - uz * vy,
+      ny = uz * vx - ux * vz,
+      nz = ux * vy - uy * vx,
+      len = Math.hypot(nx, ny, nz);
+    if (len < 1e-10) continue;
+    faces.push({
+      indices,
+      points,
+      normal: [nx / len, ny / len, nz / len],
+      x: (a[0] + b[0] + c[0]) / 3,
+      y: (a[1] + b[1] + c[1]) / 3,
+      ...extent(points),
+    });
+  }
+  faceCache.set(mesh, faces);
+  return faces;
+}
 export function body(item, bottom) {
   const { width: w, depth: d, height: h } = item,
     angle = (item.angle * Math.PI) / 180,

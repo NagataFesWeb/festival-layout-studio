@@ -1,6 +1,6 @@
-import { clothSurface } from "./model.js?v=5";
+import { clothSurface } from "./model.js?v=6";
 
-import { body, extent, nearby, faceThroughBox } from "./shape.js?v=5";
+import { body, clothFaces, nearby, faceThroughBox } from "./shape.js?v=6";
 
 // Surface contact is allowed. Ignore penetration up to one millimetre to
 // accommodate the millimetre rounding used by the placement editor.
@@ -30,29 +30,6 @@ function boxesOverlap(a, b) {
   }
   return true;
 }
-function clothTriangles(shape) {
-  if (!shape.triangles) {
-    shape.triangles = shape.mesh.faces.flatMap((face) => {
-      const points = face.map((i) => shape.mesh.points[i]);
-      const normal = cross(
-          sub(points[1], points[0]),
-          sub(points[2], points[0]),
-        ),
-        length = Math.hypot(...normal);
-      return length < 1e-10
-        ? []
-        : [
-            {
-              points,
-              normal: normal.map((v) => v / length),
-              ...extent(points),
-            },
-          ];
-    });
-  }
-  return shape.triangles;
-}
-
 function facesCross(a, b) {
   if (!nearby(a, b, -EPS)) return false;
   const line = cross(a.normal, b.normal),
@@ -84,16 +61,28 @@ function facesCross(a, b) {
     v = u && cut(b, a);
   return v && Math.min(u[1], v[1]) - Math.max(u[0], v[0]) > EPS;
 }
+// A drag only changes the pairs involving a reshaped sheet.
+const clothPairs = new WeakMap();
 function intersect(a, b) {
   if (a.boxes && b.boxes)
     return a.boxes.some((x) => b.boxes.some((y) => boxesOverlap(x, y)));
   if (a.mesh && b.mesh) {
-    const right = clothTriangles(b);
-    return clothTriangles(a).some((x) => right.some((y) => facesCross(x, y)));
+    let pairs = clothPairs.get(a.mesh);
+    if (!pairs) {
+      pairs = new WeakMap();
+      clothPairs.set(a.mesh, pairs);
+    }
+    if (pairs.has(b.mesh)) return pairs.get(b.mesh);
+    const right = clothFaces(b.mesh);
+    const crossed = clothFaces(a.mesh).some((x) =>
+      right.some((y) => facesCross(x, y)),
+    );
+    pairs.set(b.mesh, crossed);
+    return crossed;
   }
   const solid = a.boxes ? a : b,
     cloth = a.mesh ? a : b;
-  return clothTriangles(cloth).some((face) =>
+  return clothFaces(cloth.mesh).some((face) =>
     solid.boxes.some((box) => faceThroughBox(face, box)),
   );
 }
