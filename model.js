@@ -1,15 +1,39 @@
-export const KEY = "fesplan.project.v2";
-export const LEGACY_KEY = "fesplan.project.v1";
-export const types = ["desk", "chair", "person"];
+export const KEY = "fesplan.project.v3";
+export const OLD_KEYS = ["fesplan.project.v2", "fesplan.project.v1"];
+export const types = [
+  "desk",
+  "chair",
+  "lectern",
+  "locker",
+  "curtain",
+  "person",
+];
 export const names = {
   desk: "机",
   chair: "椅子",
+  lectern: "教卓",
+  locker: "ロッカー",
+  curtain: "暗幕",
   person: "人物",
   box: "独自パーツ",
 };
-export const units = { desk: "台", chair: "脚", person: "人", box: "個" };
+export const units = {
+  desk: "台",
+  chair: "脚",
+  lectern: "台",
+  locker: "台",
+  curtain: "枚",
+  person: "人",
+  box: "個",
+};
 export const isFurniture = (type) => type === "desk" || type === "chair";
+export const isSupport = (type) =>
+  ["desk", "chair", "lectern", "locker", "box"].includes(type);
+export const canPlaceOn = (unit, base) =>
+  (isFurniture(unit.type) || unit.type === "box" || unit.type === "curtain") &&
+  isSupport(base.type);
 export const MAX_LEVELS = 30;
+export const MAX_ITEMS = 500 * MAX_LEVELS;
 export const INK_COLORS = ["#255fc2", "#b34c43", "#283a4e"];
 export const MAX_INK_POINTS = 50000;
 export const defaults = {
@@ -17,82 +41,147 @@ export const defaults = {
   chair: { width: 0.42, depth: 0.46, height: 0.78, pitch: 0.1 },
   person: { width: 0.46, depth: 0.3, height: 1.65, pitch: 0 },
   box: { width: 1, depth: 1, height: 1, pitch: 0 },
+  lectern: { width: 1.2, depth: 0.6, height: 1, pitch: 0 },
+  locker: { width: 0.9, depth: 0.45, height: 1.8, pitch: 0 },
+  curtain: { width: 1.8, depth: 3, height: 0.008, pitch: 0 },
 };
 export const round = (value) => Math.round(value * 1000) / 1000;
 export const normalizeAngle = (n) => round(((n % 360) + 360) % 360) % 360;
-function layerOf(item, angle, anchors) {
-  const { type, width, depth, height, pitch } = item;
-  return { type, width, depth, height, pitch, angle, anchors };
-}
-// Homogeneous piles use just count. Other piles retain every upper unit's
-// dimensions and rotation relative to the base, in bottom-to-top order.
-export function physicalLevels(item) {
-  const levels = [{ ...item, z: 0, count: 1 }];
-  for (let n = 1; n < item.count; n++) {
-    const layer = item.layers?.[n - 1] ?? layerOf(item, 0, 0);
-    const below = levels[n - 1];
-    levels.push({
-      ...layer,
-      x: item.x,
-      y: item.y,
-      count: 1,
-      angle: normalizeAngle(item.angle + layer.angle),
-      z: round(
-        below.z + (below.type === layer.type ? below.pitch : below.height),
-      ),
-    });
+// Each placed object has a world pose and, when mounted, the ID of its support.
+export function supportGraph(items) {
+  const byId = new Map(items.map((i) => [i.id, i])),
+    children = new Map(),
+    levels = new Map(),
+    roots = [];
+  for (const item of items) {
+    if (item.on === undefined) {
+      roots.push(item);
+      continue;
+    }
+    const parent = byId.get(item.on);
+    if (!parent || !canPlaceOn(item, parent))
+      throw new Error("載せ先が不正です");
+    if (!children.has(parent.id)) children.set(parent.id, []);
+    children.get(parent.id).push(item);
   }
-  return levels;
+  function visit(item, z, depth) {
+    if (depth > MAX_LEVELS) throw new Error("段数の上限を超えました");
+    levels.set(item.id, { z: round(z), depth });
+    for (const child of children.get(item.id) ?? []) {
+      const step =
+        child.type === item.type && isFurniture(item.type)
+          ? item.pitch
+          : item.height;
+      visit(child, z + step, depth + 1);
+    }
+  }
+  roots.forEach((i) => visit(i, 0, 1));
+  if (levels.size !== items.length) throw new Error("載せ先が循環しています");
+  return { byId, children, levels, roots };
 }
-export const stackHeight = (item) =>
-  item.layers
-    ? round(Math.max(...physicalLevels(item).map((l) => l.z + l.height)))
-    : round(item.height + (item.count - 1) * item.pitch);
-export function popUnit(pile) {
-  if (pile.count < 2) throw new Error("取り出す上段がありません");
-  const top = pile.layers?.pop() ?? layerOf(pile, 0, 0);
-  pile.count--;
-  if (pile.count === 1) delete pile.layers;
-  return makeItem(top.type, pile.x, pile.y, {
-    ...top,
-    angle: normalizeAngle(pile.angle + top.angle),
+export function assembly(graph, root) {
+  const poses = [];
+  function walk(i) {
+    poses.push({ item: i, x: i.x, y: i.y, angle: i.angle });
+    for (const child of graph.children.get(i.id) ?? []) walk(child);
+  }
+  walk(root);
+  return poses;
+}
+export function setPose(poses, x, y, angle) {
+  const origin = poses[0],
+    a = ((angle - origin.angle) * Math.PI) / 180,
+    c = Math.cos(a),
+    s = Math.sin(a);
+  const offsets = poses.map((p) => [
+    (p.x - origin.x) * c - (p.y - origin.y) * s,
+    (p.x - origin.x) * s + (p.y - origin.y) * c,
+  ]);
+  const xs = offsets.map((p) => p[0]),
+    ys = offsets.map((p) => p[1]);
+  x = Math.max(-1000 - Math.min(...xs), Math.min(1000 - Math.max(...xs), x));
+  y = Math.max(-1000 - Math.min(...ys), Math.min(1000 - Math.max(...ys), y));
+  poses.forEach((p, n) => {
+    p.item.x = round(x + offsets[n][0]);
+    p.item.y = round(y + offsets[n][1]);
+    p.item.angle =
+      n === 0 ? angle : normalizeAngle(p.angle + angle - origin.angle);
   });
 }
-export function pushUnit(pile, unit) {
-  if (
-    !isFurniture(pile.type) ||
-    !isFurniture(unit.type) ||
-    unit.count !== 1 ||
-    pile.count >= MAX_LEVELS
-  )
-    return false;
-  const top = layerOf(
-    unit,
-    normalizeAngle(unit.angle - pile.angle),
-    unit.anchors,
-  );
-  const uniform =
-    top.type === pile.type &&
-    top.angle === 0 &&
-    top.anchors === 0 &&
-    ["width", "depth", "height", "pitch"].every((k) => top[k] === pile[k]);
-  if (pile.layers || !uniform) {
-    pile.layers ??= Array.from({ length: pile.count - 1 }, () =>
-      layerOf(pile, 0, 0),
-    );
-    pile.layers.push(top);
-  }
-  pile.count++;
-  return true;
+function rotate(x, y, degrees) {
+  const a = (degrees * Math.PI) / 180,
+    c = Math.cos(a),
+    s = Math.sin(a);
+  return [x * c - y * s, x * s + y * c];
 }
-export function resizePile(item, count) {
-  while (item.count > count) popUnit(item);
-  if (!item.layers) {
-    item.count = count;
-    return;
+export function supportPoint(base, x, y) {
+  const [u, v] = rotate(x - base.x, y - base.y, -base.angle);
+  const clamp = (n, half) => Math.max(-half, Math.min(half, n));
+  const [dx, dy] = rotate(
+    clamp(u, base.width / 2),
+    clamp(v, base.depth / 2),
+    base.angle,
+  );
+  return {
+    x: round(base.x + dx),
+    y: round(base.y + dy),
+    inside:
+      Math.abs(u) <= base.width / 2 + 0.001 &&
+      Math.abs(v) <= base.depth / 2 + 0.001,
+  };
+}
+// A cross-section along the length of a cloth. Its excess length hangs down
+// from each rim and any fabric beyond the floor lies flat.
+export function clothProfile(cloth, base, z) {
+  const half = cloth.depth / 2;
+  if (!base)
+    return [
+      [-half, 0.008],
+      [half, 0.008],
+    ];
+  const p = rotate(cloth.x - base.x, cloth.y - base.y, -base.angle);
+  const dir = rotate(0, 1, cloth.angle - base.angle);
+  let lo = -half,
+    hi = half;
+  for (const [i, extent] of [base.width / 2, base.depth / 2].entries()) {
+    if (Math.abs(dir[i]) < 1e-8) continue;
+    const a = (-extent - p[i]) / dir[i],
+      b = (extent - p[i]) / dir[i];
+    lo = Math.max(lo, Math.min(a, b));
+    hi = Math.min(hi, Math.max(a, b));
   }
-  const top = physicalLevels(item).at(-1);
-  while (item.count < count) pushUnit(item, { ...top, anchors: 0 });
+  lo = Math.min(0, lo);
+  hi = Math.max(0, hi);
+  const points = [];
+  function drop(edge, sign, length) {
+    const h = Math.max(0.008, z - length);
+    return length <= 0.0001
+      ? []
+      : length > z
+        ? [
+            [edge, h],
+            [edge + sign * (length - z), h],
+          ]
+        : [[edge, h]];
+  }
+  points.push(
+    ...drop(lo, -1, half + lo).reverse(),
+    [lo, z + 0.008],
+    [hi, z + 0.008],
+    ...drop(hi, 1, half - hi),
+  );
+  return points;
+}
+export function clothFootprint(item, profile) {
+  const start = profile[0][0],
+    end = profile.at(-1)[0],
+    [dx, dy] = rotate(0, (start + end) / 2, item.angle);
+  return {
+    ...item,
+    x: item.x + dx,
+    y: item.y + dy,
+    depth: Math.max(0.008, end - start),
+  };
 }
 export const makeItem = (type, x, y, extras = {}) => ({
   id: crypto.randomUUID(),
@@ -100,7 +189,6 @@ export const makeItem = (type, x, y, extras = {}) => ({
   x,
   y,
   angle: 0,
-  count: 1,
   anchors: 0,
   ...defaults[type],
   ...extras,
@@ -108,7 +196,7 @@ export const makeItem = (type, x, y, extras = {}) => ({
 export function makeProject(sample = true) {
   const project = {
     format: "fesplan",
-    version: 2,
+    version: 3,
     room: {
       name: sample ? "教室レイアウト" : "新しいレイアウト",
       kind: "classroom",
@@ -142,8 +230,13 @@ export function makeProject(sample = true) {
         );
       }
     }
+    let spare = makeItem("chair", 7.23, 4.92, { angle: 90 });
+    project.items.push(spare);
+    for (let n = 0; n < 2; n++) {
+      spare = makeItem("chair", spare.x, spare.y, { angle: 90, on: spare.id });
+      project.items.push(spare);
+    }
     project.items.push(
-      makeItem("chair", 7.23, 4.92, { count: 3, angle: 90 }),
       makeItem("person", 6.04, 1.08, { angle: 160 }),
       makeItem("person", 6.62, 3.62, { angle: -72, height: 1.56 }),
     );
@@ -237,17 +330,16 @@ function coveredByZones(points, zones) {
   }
   return true;
 }
-export function placementIssue(project, item) {
-  if (item.layers) {
-    for (const level of physicalLevels(item)) {
-      const issue = footprintIssue(project, level);
-      if (issue) return issue;
-    }
-    return "";
+export function placementIssue(project, item, graph) {
+  if (item.type === "curtain" && item.on) {
+    graph ??= supportGraph(project.items);
+    const profile = clothProfile(
+      item,
+      graph.byId.get(item.on),
+      graph.levels.get(item.id).z,
+    );
+    item = clothFootprint(item, profile);
   }
-  return footprintIssue(project, item);
-}
-function footprintIssue(project, item) {
   const p = corners(item);
   if (!inside(p, { x: 0, y: 0, ...project.room })) return "会場の外";
   if (project.zones.some((z) => z.kind === "blocked" && intersects(p, z)))
@@ -261,6 +353,9 @@ export function totals(project) {
     desk: 0,
     chair: 0,
     person: 0,
+    lectern: 0,
+    locker: 0,
+    curtain: 0,
     box: 0,
     anchors: 0,
     deskSteps: 0,
@@ -269,15 +364,8 @@ export function totals(project) {
   for (const item of project.items) {
     t[item.type]++;
     t.anchors += item.anchors;
-    if (!item.layers) {
-      t[item.type] += item.count - 1;
-      if (isFurniture(item.type)) t[item.type + "Steps"] += item.count - 1;
-    } else
-      for (const layer of item.layers) {
-        t[layer.type]++;
-        t[layer.type + "Steps"]++;
-        t.anchors += layer.anchors;
-      }
+    if (item.on !== undefined && isFurniture(item.type))
+      t[item.type + "Steps"]++;
   }
   const length =
     (t.deskSteps * project.tape.deskM +
@@ -313,12 +401,12 @@ export function validateProject(raw) {
   if (
     !raw ||
     raw.format !== "fesplan" ||
-    ![1, 2].includes(raw.version) ||
+    ![1, 2, 3].includes(raw.version) ||
     !raw.room ||
     !raw.tape ||
     !raw.view ||
     !Array.isArray(raw.items) ||
-    raw.items.length > 500 ||
+    raw.items.length > (raw.version === 3 ? MAX_ITEMS : 500) ||
     !Array.isArray(raw.zones) ||
     raw.zones.length > 50
   )
@@ -381,42 +469,71 @@ export function validateProject(raw) {
     name: str(p.name, 60),
     ...dims(p),
   }));
-  const items = raw.items.map((i) => {
+  const old = raw.version < 3;
+  const items = [];
+  const rootIds = raw.items.map((i) => id(i.id));
+  raw.items.forEach((i, index) => {
+    const type = choice(
+      i.type,
+      old
+        ? legacy
+          ? ["desk", "chair", "person"]
+          : ["desk", "chair", "person", "box"]
+        : [...types, "box"],
+    );
     const item = {
-      id: id(i.id),
-      type: choice(i.type, legacy ? types : [...types, "box"]),
+      id: rootIds[index],
+      type,
       x: num(i.x, -1000, 1000),
       y: num(i.y, -1000, 1000),
       width: num(i.width, 0.05, 20),
       depth: num(i.depth, 0.05, 20),
-      height: num(i.height, 0.05, 10),
+      height: num(i.height, type === "curtain" ? 0.001 : 0.05, 10),
       angle: num(i.angle, -360, 360),
-      count: num(i.count, 1, isFurniture(i.type) ? MAX_LEVELS : 1, true),
       pitch: num(i.pitch, 0, 10),
       anchors: num(i.anchors, 0, 500, true),
     };
-    if (item.type === "box") {
+    if (type === "box") {
       if (!parts.some((p) => p.id === i.partId)) fail();
       item.partId = i.partId;
     }
-    if (!legacy && i.layers !== undefined) {
-      if (
-        !isFurniture(item.type) ||
+    items.push(item);
+    if (!old) {
+      if (i.on !== undefined) item.on = str(i.on, 80);
+      return;
+    }
+    const count = num(i.count, 1, isFurniture(type) ? MAX_LEVELS : 1, true);
+    if (
+      i.layers !== undefined &&
+      (legacy ||
         !Array.isArray(i.layers) ||
         !i.layers.length ||
-        i.layers.length !== item.count - 1
-      )
-        fail();
-      item.layers = i.layers.map((l) => ({
-        type: choice(l.type, ["desk", "chair"]),
-        ...dims(l),
-        pitch: num(l.pitch, 0, 10),
-        angle: num(l.angle, 0, 360),
-        anchors: num(l.anchors, 0, 500, true),
-      }));
+        i.layers.length !== count - 1)
+    )
+      fail();
+    let parent = item;
+    for (let n = 1; n < count; n++) {
+      const l = i.layers?.[n - 1],
+        extra = l
+          ? {
+              ...dims(l),
+              pitch: num(l.pitch, 0, 10),
+              angle: normalizeAngle(item.angle + num(l.angle, 0, 360)),
+              anchors: num(l.anchors, 0, 500, true),
+            }
+          : { ...dims(item), pitch: item.pitch, angle: item.angle, anchors: 0 };
+      const child = makeItem(
+        l ? choice(l.type, ["desk", "chair"]) : type,
+        item.x,
+        item.y,
+        { ...extra, on: parent.id },
+      );
+      id(child.id);
+      items.push(child);
+      parent = child;
     }
-    return item;
   });
+  supportGraph(items);
   let pointCount = 0;
   const memos = memosRaw.map((s) => {
     if (
@@ -446,7 +563,7 @@ export function validateProject(raw) {
     view[k] = choice(v[k], [true, false]);
   return {
     format: "fesplan",
-    version: 2,
+    version: 3,
     room,
     zones,
     items,

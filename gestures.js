@@ -1,14 +1,13 @@
 import {
-  corners,
-  physicalLevels,
-  isFurniture,
+  assembly,
+  setPose,
+  canPlaceOn,
+  supportPoint,
   normalizeAngle,
   MAX_LEVELS,
   MAX_INK_POINTS,
-  popUnit,
-  pushUnit,
   round,
-} from "./model.js?v=2";
+} from "./model.js?v=3";
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -110,7 +109,27 @@ export function installGestures(ui) {
     if (mode === "move") {
       ui.select(id);
       const item = project.items.find((i) => i.id === id);
+      const graph = geometry.graph;
+      g.poses = assembly(graph, item);
+      const moving = new Set(g.poses.map((p) => p.item.id));
+      const span =
+        Math.max(...g.poses.map((p) => graph.levels.get(p.item.id).depth)) -
+        graph.levels.get(id).depth +
+        1;
+      g.supports = project.items.filter(
+        (base) =>
+          !moving.has(base.id) &&
+          canPlaceOn(item, base) &&
+          graph.levels.get(base.id).depth + span <= MAX_LEVELS,
+      );
+      g.eligible = new Set(g.supports.map((i) => i.id));
       g.origin = [item.x, item.y];
+      if (item.on) {
+        const elevation = graph.levels.get(id).z;
+        g.origin = geometry.world(
+          ...geometry.screen(item.x, item.y, elevation),
+        );
+      }
       g.worldStart = geometry.world(...pt);
     } else if (mode === "rotate") {
       const item = project.items.find((i) => i.id === selected);
@@ -120,6 +139,7 @@ export function installGestures(ui) {
       }
       g.id = selected;
       g.angle = item.angle;
+      g.poses = assembly(geometry.graph, item);
       g.pivot = geometry.world(...geometry.handle.center);
       g.bearing = bearing(pt);
     } else if (mode === "pen") {
@@ -177,79 +197,47 @@ export function installGestures(ui) {
     });
   }
   function moveItem(pt) {
-    const { project } = ui.state();
-    let item = project.items.find((i) => i.id === g.id);
-    if (!item) return;
-    if (item.count > 1) {
-      // Keep the grabbed unit under the finger when its support disappears.
-      // In a plan view the height projects to zero and this offset vanishes.
-      const top = physicalLevels(item).at(-1),
-        projectPoint = g.geometry.screen;
-      const base = projectPoint(item.x, item.y),
-        raised = projectPoint(item.x, item.y, top.z);
-      const ys = corners(top).flatMap(([x, y]) => [
-        projectPoint(x, y)[1],
-        projectPoint(x, y, top.height)[1],
-      ]);
-      const gripY = clamp(
-        g.start[1] - (raised[1] - base[1]),
-        Math.min(...ys),
-        Math.max(...ys),
-      );
-      g.origin = g.geometry.world(base[0], base[1] + g.start[1] - gripY);
-      item = popUnit(item);
-      project.items.push(item);
-      g.id = item.id;
-      ui.select(item.id);
+    const origin = g.poses[0],
+      item = origin.item,
+      geometry = g.geometry;
+    const [wx, wy] = geometry.world(...pt),
+      snap = (n) =>
+        clamp(round(g.view.snap ? Math.round(n * 10) / 10 : n), -1000, 1000);
+    let x = snap(g.origin[0] + wx - g.worldStart[0]),
+      y = snap(g.origin[1] + wy - g.worldStart[1]);
+    const accepts = (id) => g.eligible.has(id);
+    const surface = geometry.surface(...pt, accepts);
+    const hit = surface ?? geometry.hit(...pt, accepts);
+    let target = geometry.graph.byId.get(hit);
+    if (!target) {
+      for (const base of g.supports) {
+        if (
+          supportPoint(base, x, y).inside &&
+          (!target ||
+            geometry.graph.levels.get(base.id).z >
+              geometry.graph.levels.get(target.id).z)
+        )
+          target = base;
+      }
     }
-    const world = g.geometry.world(...pt);
-    const snap = (n) =>
-      clamp(
-        round(project.view.snap ? Math.round(n * 10) / 10 : n),
-        -1000,
-        1000,
+    if (target) {
+      const z = geometry.graph.levels.get(target.id).z + target.height;
+      const at = hit ? geometry.world(pt[0], pt[1], z) : [x, y];
+      const pos = supportPoint(target, snap(at[0]), snap(at[1]));
+      x = pos.x;
+      y = pos.y;
+      item.on = target.id;
+      ui.label(
+        item.type === "curtain"
+          ? "離すとこの位置に掛ける"
+          : "離すとこの位置に載せる",
       );
-    item.x = snap(g.origin[0] + world[0] - g.worldStart[0]);
-    item.y = snap(g.origin[1] + world[1] - g.worldStart[1]);
-    g.target = null;
-    if (isFurniture(item.type)) {
-      const eligible = new Set(
-        project.items
-          .filter(
-            (i) =>
-              i.id !== item.id && isFurniture(i.type) && i.count < MAX_LEVELS,
-          )
-          .map((i) => i.id),
-      );
-      // The geometry from pointer-down contains the stationary piles only once;
-      // the moving unit never obscures the drop target beneath the pointer.
-      const hit = g.geometry.hit(...pt, (id) => eligible.has(id));
-      const underCenter = project.items
-        .filter((i) => eligible.has(i.id))
-        .filter((i) => {
-          const a = (i.angle * Math.PI) / 180,
-            dx = item.x - i.x,
-            dy = item.y - i.y;
-          return (
-            Math.abs(dx * Math.cos(a) + dy * Math.sin(a)) <= i.width / 2 &&
-            Math.abs(-dx * Math.sin(a) + dy * Math.cos(a)) <= i.depth / 2
-          );
-        })
-        .sort(
-          (a, b) =>
-            Math.hypot(item.x - a.x, item.y - a.y) -
-            Math.hypot(item.x - b.x, item.y - b.y),
-        )[0];
-      g.target = hit ?? underCenter?.id;
+    } else {
+      delete item.on;
+      ui.label("");
     }
-    const target = project.items.find((i) => i.id === g.target);
-    ui.label(
-      target
-        ? "離すと上に積む · " + (target.count + 1) + "段"
-        : g.source !== g.id
-          ? "1個を取り出して移動"
-          : "",
-    );
+    g.target = target?.id;
+    setPose(g.poses, x, y, origin.angle);
   }
   function pinch() {
     const { project } = ui.state(),
@@ -302,7 +290,7 @@ export function installGestures(ui) {
         const item = project.items.find((i) => i.id === g.id);
         let angle = g.angle + bearing(pt) - g.bearing;
         angle = e.shiftKey ? Math.round(angle / 15) * 15 : Math.round(angle);
-        item.angle = normalizeAngle(angle);
+        setPose(g.poses, item.x, item.y, normalizeAngle(angle));
         ui.label(item.angle + "°");
         break;
       }
@@ -345,22 +333,9 @@ export function installGestures(ui) {
     if (g.pointer !== e.pointerId) return;
     const { project } = ui.state(),
       before = g.before;
-    if (g.mode === "move" && g.moved) {
-      const item = project.items.find((i) => i.id === g.id),
-        target = project.items.find((i) => i.id === g.target);
-      if (target && target.id === g.source) {
-        ui.restore(before, g.source);
-      } else if (target && pushUnit(target, item)) {
-        project.items = project.items.filter((i) => i !== item);
-        ui.select(target.id);
-      } else if (project.items.length > 500) {
-        ui.restore(before, g.source);
-        ui.tell("500配置に達しています。別の山に重ねられます");
-      }
-    }
     if (g.mode === "rotate" && !g.moved) {
       const item = project.items.find((i) => i.id === g.id);
-      item.angle = normalizeAngle(item.angle + 90);
+      setPose(g.poses, item.x, item.y, normalizeAngle(item.angle + 90));
     }
     if (g.clearOnTap && !g.moved) ui.select(null);
     const camera = g.mode === "pan" || g.mode === "orbit";

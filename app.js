@@ -1,6 +1,6 @@
 import {
   KEY,
-  LEGACY_KEY,
+  OLD_KEYS,
   makeProject,
   makeItem,
   types,
@@ -10,19 +10,24 @@ import {
   totals,
   corners,
   placementIssue,
-  stackHeight,
+  supportGraph,
+  assembly,
+  setPose,
+  supportPoint,
+  defaults,
+  MAX_ITEMS,
+  MAX_LEVELS,
+  isSupport,
   validateProject,
   isFurniture,
-  resizePile,
-  physicalLevels,
   normalizeAngle,
-} from "./model.js?v=2";
-import { drawScene, drawThumb } from "./drawing.js?v=2";
-import { installGestures } from "./gestures.js?v=2";
+} from "./model.js?v=3";
+import { drawScene, drawThumb } from "./drawing.js?v=3";
+import { installGestures } from "./gestures.js?v=3";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
-  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=2#' +
+  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=3#' +
   name +
   '"></use></svg>';
 for (const el of document.querySelectorAll("[data-icon]"))
@@ -69,7 +74,8 @@ const back = [],
   forward = [];
 try {
   const current = localStorage.getItem(KEY);
-  const raw = current ?? localStorage.getItem(LEGACY_KEY);
+  const raw =
+    current ?? OLD_KEYS.map((k) => localStorage.getItem(k)).find(Boolean);
   if (raw) {
     project = validateProject(JSON.parse(raw));
     if (!current) save();
@@ -206,9 +212,11 @@ function renderMain() {
   );
   $("room-size").textContent =
     meters(room.width) + " × " + meters(room.depth) + " m";
-  for (const type of [...types, "box"])
+  for (const type of ["desk", "chair", "person"])
     $(type + "-total").textContent = format(t[type]);
-  $("box-stat").hidden = !t.box;
+  const equipment = t.box + t.lectern + t.locker + t.curtain;
+  $("box-total").textContent = format(equipment);
+  $("box-stat").hidden = !equipment;
   $("tape-total").textContent = format(t.tape, 3);
   $("tape-settings").title =
     "上に積んだ机 " +
@@ -267,7 +275,10 @@ function renderMain() {
   $("mobile-parts").querySelector("span").textContent = selected
     ? "編集"
     : "パーツ";
-  const warnings = project.items.filter((i) => placementIssue(project, i));
+  const graph = supportGraph(project.items);
+  const warnings = project.items.filter((i) =>
+    placementIssue(project, i, graph),
+  );
   $("issue-chip").hidden = !warnings.length;
   $("issue-chip").textContent = "範囲を確認 · " + warnings.length + " 件";
   $("issue-chip").title = "該当する配置を一覧で確認";
@@ -282,32 +293,52 @@ const displayRows = [
   ["zones", "scan-line", "設置範囲"],
   ["snap", "magnet", "グリッドに吸着"],
 ];
+const longDesk = { width: 1.8, depth: 0.6, height: 0.7, pitch: 0.7 };
+const catalog = ["desk", "longDesk", ...types.filter((t) => t !== "desk")];
 function partsPanel() {
   return (
     '<section class="side-section"><div class="section-head"><h2>パーツライブラリ</h2></div><div class="parts">' +
-    types
-      .map(
-        (type) =>
+    catalog
+      .map((key) => {
+        const type = key === "longDesk" ? "desk" : key,
+          d = key === "longDesk" ? longDesk : defaults[type];
+        const name =
+          {
+            desk: "学校机",
+            longDesk: "長机",
+            chair: "学校椅子",
+            person: "人物モデル",
+          }[key] ?? names[type];
+        const size =
+          type === "curtain"
+            ? format(d.width) + " × " + format(d.depth) + " m"
+            : type === "person"
+              ? "身長 " + d.height * 100 + " cm"
+              : "W" +
+                format(d.width * 100) +
+                " × D" +
+                format(d.depth * 100) +
+                " cm";
+        return (
           '<button class="part" data-add="' +
-          type +
+          key +
           '" aria-label="' +
-          names[type] +
+          name +
           'を追加"><span class="thumb ' +
           type +
           '"><canvas aria-hidden="true" data-thumb="' +
           type +
+          '" data-preset="' +
+          key +
           '"></canvas></span><span class="part-copy"><b>' +
-          { desk: "学校机", chair: "学校椅子", person: "人物モデル" }[type] +
+          name +
           "</b><small>" +
-          {
-            desk: "W70 × D50 cm",
-            chair: "W42 × D46 cm",
-            person: "身長 165 cm",
-          }[type] +
+          size +
           "</small></span>" +
           icon("plus") +
-          "</button>",
-      )
+          "</button>"
+        );
+      })
       .join("") +
     project.parts
       .map(
@@ -349,11 +380,12 @@ function itemName(item) {
   return partName(item) + " " + String(n).padStart(2, "0");
 }
 function listPanel(issues = false) {
-  const counts = { desk: 0, chair: 0, person: 0, box: 0 };
+  const counts = Object.fromEntries([...types, "box"].map((t) => [t, 0])),
+    graph = supportGraph(project.items);
   const list = project.items
     .map((i) => {
       const n = ++counts[i.type],
-        warning = placementIssue(project, i);
+        warning = placementIssue(project, i, graph);
       if (issues && !warning) return "";
       return (
         '<button class="list-row ' +
@@ -366,7 +398,12 @@ function listPanel(issues = false) {
         " " +
         String(n).padStart(2, "0") +
         "<small>" +
-        (warning || (i.count > 1 ? i.count + " 段" : "1 " + units[i.type])) +
+        (warning ||
+          (i.on
+            ? i.type === "curtain"
+              ? "掛けた暗幕"
+              : graph.levels.get(i.id).depth + "段目"
+            : "1 " + units[i.type])) +
         "</small></button>"
       );
     })
@@ -383,7 +420,9 @@ function inspector(i) {
   const furniture = isFurniture(i.type),
     f = (label, k, min, max, step = "any") =>
       numberField(label, k, i[k], min, max, step);
-  const warning = placementIssue(project, i);
+  const graph = supportGraph(project.items),
+    warning = placementIssue(project, i, graph);
+  const mounted = i.on ? graph.byId.get(i.on) : null;
   return (
     '<section class="side-section inspector"><button class="crumb" data-action="parts">' +
     icon("component") +
@@ -405,28 +444,28 @@ function inspector(i) {
     f("回転 (°)", "angle", -360, 360) +
     "</div></fieldset>" +
     "<fieldset><legend>" +
-    (i.layers ? "下段の寸法" : "パーツ寸法") +
+    (i.type === "curtain" ? "広げた布の寸法" : "パーツ寸法") +
     '</legend><div class="fields">' +
     f("幅 (m)", "width", 0.05, 20) +
-    f("奥行 (m)", "depth", 0.05, 20) +
-    f(i.type === "person" ? "身長 (m)" : "高さ (m)", "height", 0.05, 10) +
+    f(i.type === "curtain" ? "長さ (m)" : "奥行 (m)", "depth", 0.05, 20) +
+    (i.type === "curtain"
+      ? ""
+      : f(i.type === "person" ? "身長 (m)" : "高さ (m)", "height", 0.05, 10)) +
     "</div></fieldset>" +
+    (mounted
+      ? '<p class="section-note">' +
+        (i.type === "curtain" ? "掛け先" : "載せ先") +
+        "　" +
+        escape(itemName(mounted)) +
+        "</p>"
+      : "") +
+    (isSupport(i.type) && graph.levels.get(i.id).depth < MAX_LEVELS
+      ? '<button class="new-part" data-action="drape">' +
+        icon("plus") +
+        "暗幕を掛ける</button>"
+      : "") +
     (furniture
-      ? '<fieldset><legend>積み重ね</legend><div class="fields">' +
-        f("段数", "count", 1, 30, 1) +
-        f("1段の高さ増分 (m)", "pitch", 0, 10) +
-        '</div><div class="stack-result">全高 <b>' +
-        format(stackHeight(i), 3) +
-        " m</b></div>" +
-        (i.layers
-          ? '<p class="section-note">下から · ' +
-            physicalLevels(i)
-              .map((l) => names[l.type])
-              .join("、") +
-            "</p>"
-          : "") +
-        "</fieldset>" +
-        '<fieldset><legend>固定テープ</legend><div class="fields">' +
+      ? '<fieldset><legend>固定テープ</legend><div class="fields">' +
         f("追加の固定箇所数", "anchors", 0, 500, 1) +
         "</div></fieldset>"
       : "") +
@@ -434,9 +473,11 @@ function inspector(i) {
     icon("rotate-cw") +
     '90°</button><button class="mini-action" data-action="duplicate">' +
     icon("copy") +
-    '複製</button><button class="mini-action danger" data-action="delete">' +
+    (graph.children.has(i.id) ? "まとめて複製" : "複製") +
+    '</button><button class="mini-action danger" data-action="delete">' +
     icon("trash-2") +
-    "削除</button></div></section>"
+    (graph.children.has(i.id) ? "まとめて削除" : "削除") +
+    "</button></div></section>"
   );
 }
 function thumbnails() {
@@ -444,7 +485,9 @@ function thumbnails() {
     drawThumb(
       c,
       c.dataset.thumb,
-      project.parts.find((p) => p.id === c.dataset.template),
+      c.dataset.preset === "longDesk"
+        ? longDesk
+        : project.parts.find((p) => p.id === c.dataset.template),
     );
 }
 function renderSide() {
@@ -482,6 +525,7 @@ function locate(type, template) {
     room.depth / 2,
     template ? { ...structuredClone(template), id: crypto.randomUUID() } : {},
   );
+  delete base.on;
   const spanX = Math.min(room.width / 2, base.width / 2),
     spanY = Math.min(room.depth / 2, base.depth / 2);
   const bounds = (i) => {
@@ -525,14 +569,31 @@ function locate(type, template) {
   return base;
 }
 function add(type, template, newPart = null) {
-  if (project.items.length >= 500) {
-    tell("1ファイルにつき500配置まで追加できます");
+  const originals = template?.id
+    ? assembly(supportGraph(project.items), template)
+    : [];
+  if (project.items.length + Math.max(1, originals.length) > MAX_ITEMS) {
+    tell("配置数の上限に達しています");
     return;
   }
   const i = locate(type, template);
   update(() => {
     if (newPart) project.parts.push(newPart);
     project.items.push(i);
+    if (originals.length > 1) {
+      const ids = new Map([[template.id, i.id]]);
+      for (const { item: orig } of originals.slice(1)) {
+        const copy = {
+          ...orig,
+          id: crypto.randomUUID(),
+          on: ids.get(orig.on),
+          x: round(orig.x + i.x - template.x),
+          y: round(orig.y + i.y - template.y),
+        };
+        ids.set(orig.id, copy.id);
+        project.items.push(copy);
+      }
+    }
     selected = i.id;
     panel = "parts";
     tool = "select";
@@ -544,7 +605,10 @@ function remove() {
   const i = getSelected();
   if (i)
     update(() => {
-      project.items = project.items.filter((k) => k.id !== i.id);
+      const ids = new Set(
+        assembly(supportGraph(project.items), i).map((p) => p.item.id),
+      );
+      project.items = project.items.filter((k) => !ids.has(k.id));
       selected = null;
     });
 }
@@ -552,7 +616,12 @@ function rotateItem() {
   const i = getSelected();
   if (i)
     update(() => {
-      i.angle = (i.angle + 90) % 360;
+      setPose(
+        assembly(supportGraph(project.items), i),
+        i.x,
+        i.y,
+        normalizeAngle(i.angle + 90),
+      );
     });
 }
 function viewChange(values) {
@@ -577,7 +646,23 @@ $("drawer-shade").onclick = $("close-drawer").onclick = () => drawer(false);
 $("side-content").addEventListener("click", (e) => {
   const b = e.target.closest("button");
   if (!b) return;
-  if (b.dataset.add) add(b.dataset.add);
+  if (b.dataset.add === "longDesk") add("desk", longDesk);
+  else if (b.dataset.add) add(b.dataset.add);
+  if (b.dataset.action === "drape") {
+    const base = getSelected();
+    if (base && project.items.length < MAX_ITEMS) {
+      const cloth = makeItem("curtain", base.x, base.y, {
+        on: base.id,
+        angle: base.angle,
+      });
+      update(() => {
+        project.items.push(cloth);
+        selected = cloth.id;
+      });
+      drawer(false);
+      tell("暗幕を掛けました");
+    }
+  }
   if (b.dataset.part) {
     const p = project.parts.find((p) => p.id === b.dataset.part);
     if (p) addBox(p);
@@ -614,13 +699,26 @@ $("side-content").addEventListener("change", (e) => {
     return;
   }
   const before = snapshot();
-  if (el.name === "count") {
-    resizePile(i, el.valueAsNumber);
-    remember(before);
-    render();
-    return;
+  const previousSupport = i.on,
+    value = round(el.valueAsNumber),
+    graph = supportGraph(project.items);
+  if (["x", "y", "angle"].includes(el.name)) {
+    const next = { ...i, [el.name]: value };
+    setPose(assembly(graph, i), next.x, next.y, next.angle);
+    if (i.on && !supportPoint(graph.byId.get(i.on), i.x, i.y).inside)
+      delete i.on;
+  } else {
+    if (el.name === "height" && i.type === "desk" && i.pitch === i.height)
+      i.pitch = value;
+    i[el.name] = value;
+    if (["width", "depth"].includes(el.name)) {
+      for (const child of graph.children.get(i.id) ?? []) {
+        const pos = supportPoint(i, child.x, child.y);
+        if (!pos.inside)
+          setPose(assembly(graph, child), pos.x, pos.y, child.angle);
+      }
+    }
   }
-  i[el.name] = round(el.valueAsNumber);
   el.value = i[el.name];
   remember(before);
   renderMain();
@@ -628,8 +726,7 @@ $("side-content").addEventListener("change", (e) => {
     note = $("side-content").querySelector(".issue-note");
   note.hidden = !warning;
   note.querySelector("span").textContent = warning;
-  const stack = $("side-content").querySelector(".stack-result b");
-  if (stack) stack.textContent = format(stackHeight(i), 3) + " m";
+  if (previousSupport !== i.on) renderSide();
 });
 $("undo").onclick = () => history(back, forward);
 $("redo").onclick = () => history(forward, back);
@@ -864,7 +961,7 @@ function addBox(part, register = false) {
   add("box", { partId: part.id, width, depth, height }, register ? part : null);
 }
 function customDialog() {
-  if (project.parts.length >= 100 || project.items.length >= 500) {
+  if (project.parts.length >= 100 || project.items.length >= MAX_ITEMS) {
     tell("パーツの登録・配置数が上限に達しています");
     return;
   }
@@ -949,10 +1046,27 @@ function tapeDialog() {
   calc();
 }
 $("tape-settings").onclick = tapeDialog;
+$("box-stat").onclick = () => {
+  const t = totals(project);
+  const counts = ["lectern", "locker", "curtain"]
+    .filter((k) => t[k])
+    .map((k) => names[k] + "　" + t[k] + units[k]);
+  for (const p of project.parts) {
+    const n = project.items.filter((i) => i.partId === p.id).length;
+    if (n) counts.push(escape(p.name) + "　" + n + "個");
+  }
+  modal(
+    "備品の使用数",
+    "<ul class='help-list'>" +
+      counts.map((s) => "<li>" + s + "</li>").join("") +
+      "</ul>",
+    '<button type="button" class="button primary" data-close>閉じる</button>',
+  );
+};
 $("help").onclick = () =>
   modal(
     "使い方・ショートカット",
-    '<h3>スマホ・マウスの操作</h3><ul class="help-list"><li>立体図の余白をドラッグすると視点が回ります。平面図の余白や手のツールでは画面を移動します。2本指で平行移動と拡大・縮小ができます。</li><li>パーツをタップし、青い回転ハンドルをドラッグして向きを変えます。ハンドルを押すと90°回転します。</li><li>机・椅子を別の机・椅子に重ね、緑色の枠が出たら指を離します。山をドラッグすると一番上の1個だけを運びます。</li><li>平面図の「メモ」で手書きできます。消しゴムは触れた線を消します。</li><li>「独自パーツを作成」で名前と箱の寸法を登録します。同じパーツはライブラリから追加できます。</li><li>画面下の「固定テープ」で机・椅子を積むごとの使用量を決めます。机3段なら上に載せた机2台分です。</li><li>会場設定で実寸と区画を入力できます。「保存」と「読み込み」でメモを含む配置を共有できます。</li></ul><h3>キーボード</h3><div class="help-keys"><kbd>V / H</kbd>選択 / 画面移動<kbd>R</kbd>選択パーツを90°回転<kbd>矢印</kbd>選択パーツを10 cm移動<kbd>Delete</kbd>選択パーツを削除<kbd>Ctrl / ⌘ + Z</kbd>元に戻す<kbd>ホイール</kbd>拡大・縮小</div>',
+    '<h3>スマホ・マウスの操作</h3><ul class="help-list"><li>立体図の余白をドラッグすると視点が回ります。平面図の余白や手のツールでは画面を移動します。2本指で平行移動と拡大・縮小ができます。</li><li>パーツをタップし、青い回転ハンドルをドラッグして向きを変えます。ハンドルを押すと90°回転します。</li><li>机・椅子を別の机・椅子に重ね、緑色の枠が出たら指を離します。離した位置に載るので、長い天板の左右に分けて置けます。上の物をドラッグすれば個別に取り出せます。下の家具を動かすと、その上の物も一緒に動きます。</li><li>暗幕を天板にドラッグすると、布の余った部分が縁から垂れます。家具の編集欄にある「暗幕を掛ける」でも追加できます。</li><li>平面図の「メモ」で手書きできます。消しゴムは触れた線を消します。</li><li>「独自パーツを作成」で名前と箱の寸法を登録します。同じパーツはライブラリから追加できます。</li><li>画面下の「固定テープ」で机・椅子を積むごとの使用量を決めます。机3段なら上に載せた机2台分です。</li><li>会場設定で実寸と区画を入力できます。「保存」と「読み込み」でメモを含む配置を共有できます。</li></ul><h3>キーボード</h3><div class="help-keys"><kbd>V / H</kbd>選択 / 画面移動<kbd>R</kbd>選択パーツを90°回転<kbd>矢印</kbd>選択パーツを10 cm移動<kbd>Delete</kbd>選択パーツを削除<kbd>Ctrl / ⌘ + Z</kbd>元に戻す<kbd>ホイール</kbd>拡大・縮小</div>',
     '<button type="button" class="button primary" data-close>閉じる</button>',
   );
 function exportFile() {
@@ -978,7 +1092,7 @@ $("file").onchange = async () => {
   $("file").value = "";
   if (!file) return;
   try {
-    if (file.size > 4 * 1024 * 1024) throw new Error();
+    if (file.size > 16 * 1024 * 1024) throw new Error();
     const result = validateProject(JSON.parse(await file.text()));
     update(() => {
       project = result;
@@ -990,7 +1104,7 @@ $("file").onchange = async () => {
   } catch {
     modal(
       "読み込めませんでした",
-      "<p>FesPlanで保存した4 MB以下のJSONを選んでください。現在の配置は保持されています。</p>",
+      "<p>FesPlanで保存した16 MB以下のJSONを選んでください。現在の配置は保持されています。</p>",
       '<button type="button" class="button primary" data-close>閉じる</button>',
     );
   }
@@ -1046,8 +1160,10 @@ document.addEventListener("keydown", (e) => {
   if (arrow) {
     e.preventDefault();
     update(() => {
-      i.x = bounded(round(i.x + arrow[0]), -1000, 1000);
-      i.y = bounded(round(i.y + arrow[1]), -1000, 1000);
+      const graph = supportGraph(project.items);
+      setPose(assembly(graph, i), i.x + arrow[0], i.y + arrow[1], i.angle);
+      if (i.on && !supportPoint(graph.byId.get(i.on), i.x, i.y).inside)
+        delete i.on;
     });
   }
 });

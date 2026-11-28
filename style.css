@@ -297,6 +297,15 @@ i[data-icon] {
 .thumb.desk {
   background: #f6f1e9;
 }
+.thumb.lectern {
+  background: #f5f0e8;
+}
+.thumb.locker {
+  background: #edf2f5;
+}
+.thumb.curtain {
+  background: #f0f0f5;
+}
 .thumb.chair {
   background: #edf3f2;
 }
@@ -741,14 +750,6 @@ legend {
 }
 .issue-note {
   color: #985126;
-  font-size: 13px;
-}
-.stack-result {
-  margin: 12px 0 0;
-  background: var(--field);
-  padding: 8px 10px;
-  border-radius: 5px;
-  color: #425267;
   font-size: 13px;
 }
 .list-section {
