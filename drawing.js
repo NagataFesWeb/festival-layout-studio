@@ -1,0 +1,597 @@
+import { corners, defaults, placementIssue, stackHeight } from "./model.js";
+
+const rad = (n) => (n * Math.PI) / 180;
+const TAU = Math.PI * 2;
+const palette = {
+  wood: ["#eac492", "#d1a173", "#bd8b61"],
+  trim: ["#e4c5a0", "#af896a", "#a17b5e"],
+  metal: ["#819397", "#576c75", "#465e67"],
+  lightMetal: ["#c1ccca", "#93a4a4", "#758b8f"],
+  teal: ["#7fa8ab", "#5c898e", "#46787e"],
+  tealDark: ["#779da2", "#517c80", "#3d686e"],
+};
+function path(ctx, pts, fill, stroke, width = 1) {
+  if (!pts.length) return;
+  ctx.beginPath();
+  ctx.moveTo(...pts[0]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(...pts[i]);
+  if (fill) {
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  if (stroke) {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = width;
+    ctx.stroke();
+  }
+}
+function ellipse(ctx, x, y, w, h, color) {
+  ctx.beginPath();
+  ctx.ellipse(x, y, Math.max(0.01, w), Math.max(0.01, h), 0, 0, TAU);
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+function surface(canvas) {
+  const w = canvas.clientWidth,
+    h = canvas.clientHeight;
+  const d = Math.min(2, window.devicePixelRatio || 1);
+  if (
+    canvas.width !== Math.round(w * d) ||
+    canvas.height !== Math.round(h * d)
+  ) {
+    canvas.width = Math.round(w * d);
+    canvas.height = Math.round(h * d);
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  return { ctx, w, h };
+}
+function camera(angle, plan = false) {
+  const a = rad(angle),
+    c = Math.cos(a),
+    s = Math.sin(a),
+    tilt = 0.515,
+    vertical = Math.sqrt(1 - tilt ** 2);
+  return {
+    project: plan
+      ? (x, y) => [x, y]
+      : (x, y, z = 0) => [c * x - s * y, tilt * (s * x + c * y) - vertical * z],
+    depth: (x, y) => s * x + c * y,
+    invert: plan
+      ? (x, y) => [x, y]
+      : (x, y) => [c * x + (s * y) / tilt, -s * x + (c * y) / tilt],
+    c,
+    s,
+    plan,
+  };
+}
+function objectDraw(ctx, item, cam, proj, scale, simple = false) {
+  const a = rad(item.angle),
+    ca = Math.cos(a),
+    sa = Math.sin(a);
+  const w = item.width,
+    d = item.depth,
+    h = item.height;
+  function point(x, y, z = 0) {
+    return proj(item.x + x * ca - y * sa, item.y + x * sa + y * ca, z);
+  }
+  const dx = cam.s * ca + cam.c * sa,
+    dy = -cam.s * sa + cam.c * ca;
+  function box(x, y, z, ww, dd, hh, col) {
+    const x0 = x - ww / 2,
+      x1 = x + ww / 2,
+      y0 = y - dd / 2,
+      y1 = y + dd / 2,
+      z1 = z + hh;
+    const sideX = dx > 0 ? x1 : x0,
+      sideY = dy > 0 ? y1 : y0;
+    if (!cam.plan) {
+      path(
+        ctx,
+        [
+          point(sideX, y0, z),
+          point(sideX, y1, z),
+          point(sideX, y1, z1),
+          point(sideX, y0, z1),
+        ],
+        col[2],
+      );
+      path(
+        ctx,
+        [
+          point(x0, sideY, z),
+          point(x1, sideY, z),
+          point(x1, sideY, z1),
+          point(x0, sideY, z1),
+        ],
+        col[1],
+      );
+    }
+    path(
+      ctx,
+      [
+        point(x0, y0, z1),
+        point(x1, y0, z1),
+        point(x1, y1, z1),
+        point(x0, y1, z1),
+      ],
+      col[0],
+    );
+  }
+  function beam(start, end, color, width) {
+    path(
+      ctx,
+      [point(...start), point(...end)],
+      null,
+      color,
+      Math.max(0.55, scale * width),
+    );
+  }
+  const feet = [
+    [-1, -1],
+    [1, -1],
+    [-1, 1],
+    [1, 1],
+  ].sort((u, v) => (u[0] - v[0]) * dx * w + (u[1] - v[1]) * dy * d);
+  function desk(z) {
+    if (!cam.plan) {
+      for (const [i, j] of feet) {
+        box(
+          i * w * 0.415,
+          j * d * 0.39,
+          z,
+          0.035,
+          0.035,
+          h * 0.94,
+          palette.metal,
+        );
+        box(i * w * 0.415, j * d * 0.39, z, 0.039, 0.039, h * 0.035, [
+          "#566269",
+          "#485259",
+          "#39474e",
+        ]);
+      }
+      box(0, 0, z + h * 0.8, w * 0.84, d * 0.79, h * 0.14, palette.lightMetal);
+    }
+    box(0, 0, z + h * 0.94, w, d, h * 0.06, palette.trim);
+    box(0, 0, z + h * 0.975, w, d, h * 0.025, palette.wood);
+    if (scale * w > 35) {
+      const color = "rgba(142,94,44,.14)";
+      beam(
+        [-w * 0.44, -d * 0.27, z + h + 0.001],
+        [w * 0.22, -d * 0.27, z + h + 0.001],
+        color,
+        0.006,
+      );
+      beam(
+        [-w * 0.12, d * 0.31, z + h + 0.001],
+        [w * 0.43, d * 0.31, z + h + 0.001],
+        color,
+        0.005,
+      );
+    }
+  }
+  function chair(z) {
+    if (!cam.plan) {
+      for (const [i, j] of feet) {
+        beam(
+          [i * w * 0.36, j * d * 0.33, z + h * 0.51],
+          [i * w * 0.44, j * d * 0.4, z + 0.014],
+          palette.metal[1],
+          Math.min(w * 0.078, 0.035),
+        );
+      }
+      for (const i of [-1, 1])
+        beam(
+          [i * w * 0.36, d * 0.31, z + h * 0.47],
+          [i * w * 0.36, d * 0.41, z + h * 0.95],
+          palette.metal[2],
+          w * 0.06,
+        );
+    }
+    box(0, -d * 0.05, z + h * 0.5, w * 0.98, d * 0.84, h * 0.054, palette.teal);
+    box(0, d * 0.413, z + h * 0.738, w, d * 0.1, h * 0.252, palette.tealDark);
+    box(0, d * 0.414, z + h * 0.978, w, d * 0.11, h * 0.022, palette.teal);
+  }
+  function person() {
+    const shirt = ["#df9374", "#cc795d", "#ad604d"],
+      pants = ["#667681", "#536470", "#43535e"];
+    if (!cam.plan) {
+      for (const i of [-1, 1].sort((u, v) => (u - v) * dx)) {
+        box(i * w * 0.21, -d * 0.105, 0, w * 0.28, d * 0.7, h * 0.055, [
+          "#53616a",
+          "#46525d",
+          "#39434c",
+        ]);
+        beam(
+          [i * w * 0.2, 0, h * 0.47],
+          [i * w * 0.21, 0, h * 0.085],
+          pants[i === 1 ? 1 : 2],
+          w * 0.26,
+        );
+      }
+      box(0, 0, h * 0.43, w * 0.72, d * 0.72, h * 0.14, pants);
+      box(0, 0, h * 0.53, w * 0.75, d * 0.77, h * 0.265, shirt);
+      for (const i of [-1, 1]) {
+        beam(
+          [i * w * 0.47, 0, h * 0.65],
+          [i * w * 0.52, -d * 0.1, h * 0.47],
+          "#cf9c7e",
+          w * 0.17,
+        );
+        beam(
+          [i * w * 0.38, 0, h * 0.755],
+          [i * w * 0.48, 0, h * 0.644],
+          shirt[i === 1 ? 1 : 0],
+          w * 0.23,
+        );
+      }
+      box(0, 0, h * 0.787, w * 0.28, d * 0.42, h * 0.062, [
+        "#e7b89b",
+        "#d9a78b",
+        "#c19277",
+      ]);
+    } else {
+      box(0, 0, 0, w, d, h * 0.8, shirt);
+    }
+    const [hx, hy] = point(0, 0, h * 0.91),
+      rx = Math.min(w * 0.265, h * 0.079) * scale,
+      ry = cam.plan ? rx : scale * h * 0.088;
+    ellipse(ctx, hx, hy, rx, ry, "#dfb193");
+    ellipse(ctx, hx, hy - ry * 0.36, rx * 1.01, ry * 0.72, "#47535c");
+  }
+  if (item.type === "person") {
+    person();
+    return;
+  }
+  const count = cam.plan ? 1 : item.count,
+    draw = item.type === "desk" ? desk : chair;
+  for (let k = 0; k < count; k++) {
+    if (simple && count > 4 && k > 1 && k < count - 2) continue;
+    draw(k * item.pitch);
+  }
+}
+export function drawThumb(canvas, type) {
+  const { ctx, w, h } = surface(canvas);
+  if (!w || !h) return;
+  const item = {
+    type,
+    ...defaults[type],
+    count: 1,
+    angle: type === "person" ? 12 : 0,
+    x: 0,
+    y: 0,
+  };
+  const cam = camera(36);
+  const points = corners(item).flatMap(([x, y]) => [
+    cam.project(x, y),
+    cam.project(x, y, item.height),
+  ]);
+  const xs = points.map((p) => p[0]),
+    ys = points.map((p) => p[1]);
+  const minX = Math.min(...xs),
+    maxX = Math.max(...xs),
+    minY = Math.min(...ys),
+    maxY = Math.max(...ys);
+  const scale = Math.min((w * 0.8) / (maxX - minX), (h * 0.82) / (maxY - minY));
+  const ox = w / 2 - ((maxX + minX) * scale) / 2,
+    oy = h / 2 - ((minY + maxY) * scale) / 2;
+  const p = (x, y, z = 0) => {
+    const [a, b] = cam.project(x, y, z);
+    return [ox + a * scale, oy + b * scale];
+  };
+  ellipse(ctx, ox, oy + 1, w * 0.27, h * 0.065, "rgba(67,88,105,.09)");
+  objectDraw(ctx, item, cam, p, scale);
+}
+export function drawScene(canvas, project, selected) {
+  const { ctx, w, h } = surface(canvas);
+  if (!w || !h) return;
+  const { room: r, view: v } = project,
+    plan = v.mode === "2d",
+    cam = camera(v.angle, plan);
+  const rw = r.width,
+    rd = r.depth,
+    high = r.kind === "classroom" && !plan ? 1.95 : 0;
+  const quad = (x, y, ww, dd) => [
+    [x, y],
+    [x + ww, y],
+    [x + ww, y + dd],
+    [x, y + dd],
+  ];
+  const floor = quad(0, 0, rw, rd);
+  const ext = floor.flatMap(([x, y]) => [
+    cam.project(x, y, -0.16),
+    cam.project(x, y, high),
+  ]);
+  if (!plan)
+    for (const i of project.items)
+      if (stackHeight(i) > high)
+        ext.push(cam.project(i.x, i.y, stackHeight(i)));
+  const xx = ext.map((p) => p[0]),
+    yy = ext.map((p) => p[1]);
+  const xmin = Math.min(...xx),
+    xmax = Math.max(...xx),
+    ymin = Math.min(...yy),
+    ymax = Math.max(...yy);
+  const insetX = w < 500 ? 28 : Math.min(92, w * 0.095),
+    insetY = h < 350 ? 39 : Math.min(78, h * 0.13);
+  const scale =
+    Math.min(
+      (w - 2 * insetX) / (xmax - xmin),
+      (h - 2 * insetY) / (ymax - ymin),
+    ) * v.zoom;
+  const ox = w / 2 - ((xmin + xmax) * scale) / 2 + v.panX * w;
+  const oy =
+    h / 2 - ((ymin + ymax) * scale) / 2 + v.panY * h + (h > 430 ? 5 : 0);
+  const project2 = (x, y, z = 0) => {
+    const [u, t] = cam.project(x, y, z);
+    return [ox + u * scale, oy + t * scale];
+  };
+  const world = (x, y) => cam.invert((x - ox) / scale, (y - oy) / scale);
+  const polygon = (points, fill, stroke, lw) =>
+    path(
+      ctx,
+      points.map((p) => project2(...p)),
+      fill,
+      stroke,
+      lw,
+    );
+  const line = (a, b, color, lw = 1) => polygon([a, b], null, color, lw);
+  const pointZ = (p, z) => [...p, z];
+  if (!plan) {
+    ctx.save();
+    ctx.shadowBlur = 22;
+    ctx.shadowColor = "rgba(49,67,80,.22)";
+    ctx.shadowOffsetY = 10;
+    polygon(
+      floor.map((p) => pointZ(p, -0.15)),
+      "#c8d1d3",
+    );
+    ctx.restore();
+    for (let i = 0; i < 4; i++) {
+      const a = floor[i],
+        b = floor[(i + 1) % 4];
+      polygon(
+        [pointZ(a, -0.15), pointZ(b, -0.15), b, a],
+        i % 2 ? "#b5c0c2" : "#c2cbce",
+      );
+    }
+  }
+  polygon(floor, r.kind === "outdoor" ? "#e5eddd" : "#f0eae0", "#b4bdbd", 1);
+  if (!plan && r.kind === "classroom") {
+    const step = Math.max(0.38, rd / 60);
+    for (let y = 0, row = 0; y < rd; y += step, row++) {
+      if (row % 3 === 0)
+        polygon(
+          quad(0, y, rw, Math.min(step, rd - y)),
+          "rgba(200,184,154,.075)",
+        );
+      line([0, y], [rw, y], "rgba(171,154,130,.24)", 0.75);
+      const board = Math.max(2, rw / 10);
+      for (let x = ((row % 3) * board) / 3; x < rw; x += board)
+        line([x, y], [x, Math.min(rd, y + step)], "rgba(171,154,130,.22)", 0.7);
+    }
+  }
+  if (v.grid) {
+    let step = 0.5;
+    while (Math.max(rw, rd) / step > 70) step *= 2;
+    ctx.save();
+    ctx.setLineDash(plan ? [] : [1, 3]);
+    for (let x = step; x < rw; x += step)
+      line([x, 0], [x, rd], "rgba(112,133,145,.25)", 0.7);
+    for (let y = step; y < rd; y += step)
+      line([0, y], [rw, y], "rgba(112,133,145,.25)", 0.7);
+    ctx.restore();
+  }
+  if (r.kind === "classroom" && !plan) {
+    // Only the two far walls are drawn so each camera angle keeps the floor visible.
+    const farX = cam.s >= 0 ? 0 : rw,
+      farY = cam.c >= 0 ? 0 : rd;
+    const wall = (alongX, fixed, len) => {
+      const at = (u, z) => (alongX ? [u, fixed, z] : [fixed, u, z]);
+      const rect = (l, b, rr, t, fill, stroke) =>
+        polygon([at(l, b), at(rr, b), at(rr, t), at(l, t)], fill, stroke, 0.8);
+      rect(0, 0, len, high, alongX ? "#e4e9e6" : "#d9e3e5", "#a9b7ba");
+      rect(0, 0, len, 0.085, alongX ? "#b2c0be" : "#a5b6ba");
+      rect(0, high - 0.048, len, high, "#f7f9f6", "#bdc8c8");
+      if (alongX && farY === 0 && len >= 2.4) {
+        const l = len * 0.18,
+          rr = len * 0.76,
+          b = 0.77,
+          t = 1.69;
+        rect(l + 0.023, b - 0.043, rr + 0.023, t - 0.043, "#a9b7ad");
+        rect(l, b, rr, t, "#b6a38b", "#9c907d");
+        rect(l + 0.044, b + 0.045, rr - 0.044, t - 0.045, "#51756c");
+        rect(l + 0.065, b + 0.065, rr - 0.065, t - 0.065, "#53776e");
+        rect(l - 0.035, b - 0.03, rr + 0.035, b + 0.032, "#c4b398");
+        rect(rr - 0.5, b + 0.032, rr - 0.29, b + 0.055, "#e8e7d8");
+      }
+      if (!alongX && farX === 0 && len >= 2) {
+        const count = Math.max(1, Math.min(5, Math.floor(len / 1.45))),
+          l = 0.09 * len,
+          rr = 0.91 * len;
+        rect(l - 0.055, 0.65, rr + 0.055, 1.74, "#a4b5b9");
+        rect(l, 0.7, rr, 1.7, "#c2dce1");
+        for (let j = 0; j < count; j++) {
+          const s = l + (j * (rr - l)) / count,
+            e = s + (rr - l) / count;
+          rect(s + 0.028, 0.73, e - 0.028, 1.65, j % 2 ? "#c4dde2" : "#cce3e5");
+          polygon(
+            [
+              at(s + 0.03, 0.95),
+              at(s + 0.03, 1.2),
+              at(e - 0.03, 1.61),
+              at(e - 0.03, 1.36),
+            ],
+            "rgba(245,252,251,.34)",
+          );
+          rect(s - 0.015, 0.7, s + 0.019, 1.69, "#eff3ee");
+        }
+        rect(l, 0.99, rr, 1.017, "#f1f5ef");
+        rect(l - 0.075, 0.64, rr + 0.075, 0.684, "#f6f6ec");
+      }
+    };
+    wall(false, farX, rd);
+    wall(true, farY, rw);
+  }
+  if (v.zones)
+    for (const zone of project.zones) {
+      const ok = zone.kind === "allowed",
+        points = quad(zone.x, zone.y, zone.width, zone.depth).map((p) =>
+          project2(...p),
+        );
+      ctx.save();
+      ctx.setLineDash([6, 4]);
+      path(
+        ctx,
+        points,
+        ok ? "rgba(37,109,224,.09)" : "rgba(205,97,58,.15)",
+        ok ? "#5786bf" : "#c07558",
+        1.5,
+      );
+      ctx.restore();
+    }
+  function dimension(a, b, label) {
+    const p = project2(...a),
+      q = project2(...b),
+      ang = Math.atan2(q[1] - p[1], q[0] - p[0]);
+    ctx.save();
+    ctx.translate(...p);
+    ctx.rotate(ang);
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]),
+      color = "#8494a0";
+    path(
+      ctx,
+      [
+        [0, 0],
+        [len, 0],
+      ],
+      null,
+      color,
+      0.85,
+    );
+    for (const x of [0, len])
+      path(
+        ctx,
+        [
+          [x - 2.5, 4],
+          [x + 2.5, -4],
+        ],
+        null,
+        color,
+        1,
+      );
+    ctx.translate(len / 2, 0);
+    if (Math.cos(ang) < 0) ctx.rotate(Math.PI);
+    ctx.font = "500 " + (w < 480 ? 11 : 13) + "px Bahnschrift, sans-serif";
+    const width = ctx.measureText(label).width + 10;
+    ctx.fillStyle = "#f3f6f9";
+    ctx.fillRect(-width / 2, -8, width, 16);
+    ctx.fillStyle = "#526778";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, 0, 1);
+    ctx.restore();
+  }
+  if (v.dims) {
+    const gap = Math.min(0.55, Math.min(rw, rd) * 0.13) + (plan ? 0.04 : 0);
+    const x = plan || cam.s > 0 ? rw + gap : -gap,
+      y = plan || cam.c > 0 ? rd + gap : -gap;
+    const f = (n) => (Number.isInteger(n) ? n.toFixed(1) : String(n));
+    dimension([0, y], [rw, y], f(rw) + " m");
+    dimension([x, 0], [x, rd], f(rd) + " m");
+  }
+  const ordered = [...project.items].sort(
+    (a, b) => cam.depth(a.x, a.y) - cam.depth(b.x, b.y),
+  );
+  const hits = [];
+  for (const item of ordered) {
+    const base = corners(item);
+    if (!plan) {
+      ctx.save();
+      ctx.shadowBlur = Math.min(7, scale * 0.055);
+      ctx.shadowColor = "rgba(53,67,71,.19)";
+      polygon(
+        base.map(([x, y]) => [x + 0.06, y + 0.035]),
+        "rgba(83,88,82,.13)",
+      );
+      ctx.restore();
+    }
+  }
+  for (const item of ordered) {
+    const base = corners(item),
+      isSelected = item.id === selected,
+      issue = placementIssue(project, item);
+    if (isSelected || issue) {
+      ctx.save();
+      ctx.setLineDash(isSelected ? [] : [3, 2]);
+      polygon(
+        corners({
+          ...item,
+          width: item.width + 0.08,
+          depth: item.depth + 0.08,
+        }),
+        isSelected ? "#bbd6ed" : "#f4c5b3",
+        isSelected ? "#216bca" : "#b65e3a",
+        2,
+      );
+      ctx.restore();
+    }
+    objectDraw(ctx, item, cam, project2, scale, ordered.length > 150);
+    const coords = base.flatMap(([x, y]) => [
+      project2(x, y),
+      project2(x, y, stackHeight(item)),
+    ]);
+    hits.push({ id: item.id, polygon: hull(coords) });
+    if (plan && item.count > 1) {
+      const [x, y] = project2(item.x, item.y);
+      ellipse(ctx, x, y, 10, 10, "#345a72");
+      ctx.font = "bold 11px sans-serif";
+      ctx.fillStyle = "#fff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(item.count, x, y);
+    }
+  }
+  return {
+    world,
+    hit: (x, y) => hits.findLast((i) => contains(i.polygon, x, y))?.id,
+    scale,
+  };
+}
+function hull(pts) {
+  const sorted = pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const half = (arr) => {
+    const out = [];
+    for (const p of arr) {
+      while (out.length >= 2) {
+        const a = out.at(-2),
+          b = out.at(-1);
+        if ((b[0] - a[0]) * (p[1] - a[1]) > (b[1] - a[1]) * (p[0] - a[0]))
+          break;
+        out.pop();
+      }
+      out.push(p);
+    }
+    out.pop();
+    return out;
+  };
+  return [...half(sorted), ...half([...sorted].reverse())];
+}
+function contains(pts, x, y) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i],
+      b = pts[j];
+    if (
+      a[1] > y !== b[1] > y &&
+      x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0]
+    )
+      inside = !inside;
+  }
+  return inside;
+}

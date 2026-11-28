@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#245dd0" />
+    <meta
+      name="description"
+      content="文化祭の机・椅子・人物を実寸で配置し、会場図、積み重ね、使用数、固定テープの見積もりを確認できます。"
+    />
+    <title>FesPlan | 文化祭レイアウトCAD</title>
+    <link rel="icon" href="mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <a class="skip" href="#scene">配置図へ移動</a>
+    <header class="appbar">
+      <div class="brand">
+        <img src="mark.svg" alt="" width="36" height="36" /><span>FesPlan</span>
+      </div>
+      <div class="app-title">文化祭レイアウトCAD</div>
+      <div class="header-actions">
+        <span id="save-state" class="save-state"></span>
+        <div class="history">
+          <button
+            id="undo"
+            class="icon-btn"
+            title="元に戻す (Ctrl+Z)"
+            aria-label="元に戻す"
+            data-icon="undo-2"
+          ></button
+          ><button
+            id="redo"
+            class="icon-btn"
+            title="やり直す (Ctrl+Shift+Z)"
+            aria-label="やり直す"
+            data-icon="redo-2"
+          ></button>
+        </div>
+        <button
+          id="import"
+          class="button secondary"
+          title="JSONを読み込む"
+          aria-label="JSONを読み込む"
+        >
+          <i data-icon="folder-open"></i><span>読み込み</span>
+        </button>
+        <button
+          id="export"
+          class="button primary"
+          title="JSONを保存"
+          aria-label="JSONを保存"
+        >
+          <i data-icon="download"></i><span>保存</span>
+        </button>
+        <input id="file" type="file" accept=".json,application/json" hidden />
+      </div>
+    </header>
+    <div id="workspace">
+      <button id="drawer-shade" aria-label="サイドパネルを閉じる"></button>
+      <aside id="sidebar" aria-label="編集パネル">
+        <div class="tabs">
+          <button id="parts-tab" class="tab active">
+            <i data-icon="component"></i>パーツ
+          </button>
+          <button id="list-tab" class="tab">
+            <i data-icon="boxes"></i>配置一覧
+          </button>
+          <button
+            id="close-drawer"
+            class="icon-btn"
+            aria-label="パネルを閉じる"
+            data-icon="x"
+          ></button>
+        </div>
+        <div id="side-content"></div>
+        <button class="help" id="help">
+          <i data-icon="circle-help"></i>使い方・ショートカット
+        </button>
+      </aside>
+      <main>
+        <section class="projectbar" aria-label="会場">
+          <div class="project-info">
+            <h1 id="project-name">教室レイアウト</h1>
+            <div class="room-meta">
+              <i id="room-icon" data-icon="warehouse"></i
+              ><span id="room-kind"></span><b>·</b><span id="room-size"></span>
+            </div>
+          </div>
+          <div class="project-actions">
+            <button
+              id="mobile-parts"
+              class="button secondary"
+              aria-controls="sidebar"
+              aria-expanded="false"
+            >
+              <i data-icon="component"></i><span>パーツ</span>
+            </button>
+            <button id="room-settings" class="button secondary">
+              <i data-icon="settings-2"></i><span>会場設定</span>
+            </button>
+          </div>
+        </section>
+        <section
+          class="drawing-area"
+          id="drawing-area"
+          aria-label="レイアウト作業面"
+        >
+          <canvas
+            id="scene"
+            tabindex="0"
+            aria-label="配置図。パーツの追加・選択・位置入力は編集パネルからも操作できます。"
+          ></canvas>
+          <div class="view-switch floating">
+            <button id="view-2d">
+              <i data-icon="panels-top-left"></i>平面 <strong>2D</strong>
+            </button>
+            <button id="view-3d">
+              <i data-icon="box"></i>立体 <strong>3D</strong>
+            </button>
+          </div>
+          <div class="view-tools floating">
+            <button
+              class="icon-btn"
+              id="select-tool"
+              title="選択・移動 (V)"
+              aria-label="選択・移動"
+              data-icon="mouse-pointer-2"
+            ></button>
+            <button
+              class="icon-btn"
+              id="pan-tool"
+              title="画面を移動 (H)"
+              aria-label="画面を移動"
+              data-icon="hand"
+            ></button>
+            <button
+              class="icon-btn"
+              id="orbit"
+              title="視点を90度回転"
+              aria-label="視点を90度回転"
+              data-icon="rotate-cw"
+            ></button>
+          </div>
+          <div class="axis-widget" aria-hidden="true">
+            <svg viewBox="0 0 65 55" id="axis"></svg>
+          </div>
+          <div class="zoom-tools floating">
+            <button
+              class="icon-btn"
+              id="zoom-out"
+              aria-label="縮小"
+              title="縮小"
+              data-icon="minus"
+            ></button
+            ><output id="zoom-level"></output
+            ><button
+              class="icon-btn"
+              id="zoom-in"
+              aria-label="拡大"
+              title="拡大"
+              data-icon="plus"
+            ></button
+            ><span></span
+            ><button
+              class="icon-btn"
+              id="fit"
+              aria-label="全体を表示"
+              title="全体を表示"
+              data-icon="maximize"
+            ></button>
+          </div>
+          <button id="issue-chip" hidden></button>
+          <div id="toast" role="status" aria-live="polite"></div>
+        </section>
+        <section class="inventory" aria-label="使用数">
+          <div class="inventory-title">
+            <i data-icon="clipboard-list"></i><span>使用数</span>
+          </div>
+          <div class="stat desk">
+            <span class="swatch"></span>
+            <div>
+              <span class="stat-title">机</span>
+              <div><strong id="desk-total">0</strong><small>台</small></div>
+            </div>
+          </div>
+          <div class="stat chair">
+            <span class="swatch"></span>
+            <div>
+              <span class="stat-title">椅子</span>
+              <div><strong id="chair-total">0</strong><small>脚</small></div>
+            </div>
+          </div>
+          <div class="stat person">
+            <span class="swatch"></span>
+            <div>
+              <span class="stat-title">人物</span>
+              <div><strong id="person-total">0</strong><small>人</small></div>
+            </div>
+          </div>
+          <button
+            id="tape-settings"
+            class="stat tape"
+            title="テープの見積条件を編集"
+          >
+            <span class="swatch"></span>
+            <div>
+              <span class="stat-title"
+                >固定テープ <i data-icon="settings-2"></i
+              ></span>
+              <div><strong id="tape-total">0</strong><small>m</small></div>
+            </div>
+          </button>
+        </section>
+        <div class="statusline">
+          <span
+            ><span class="status-dot"></span
+            ><span id="view-status"></span></span
+          ><span id="snap-status"></span>
+        </div>
+      </main>
+    </div>
+    <dialog id="dialog" aria-labelledby="dialog-title">
+      <form id="dialog-form" autocomplete="off">
+        <div class="dialog-head">
+          <h2 id="dialog-title"></h2>
+          <button
+            type="button"
+            id="dialog-close"
+            class="icon-btn"
+            aria-label="閉じる"
+            data-icon="x"
+          ></button>
+        </div>
+        <div id="dialog-content"></div>
+        <div class="dialog-foot" id="dialog-foot"></div>
+      </form>
+    </dialog>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
