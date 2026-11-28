@@ -10,8 +10,6 @@ import {
   assembly,
   setPose,
   supportPoint,
-  clothProfile,
-  clothFootprint,
   clothSurface,
   rimHeight,
   curtainAcross,
@@ -180,10 +178,14 @@ test("cloth follows the actual height of its support and folds at both edges", (
   p.items = [base, upper, cloth];
   const z = supportGraph(p.items).levels.get(cloth.id).z;
   assert.equal(z, 1.44);
-  const section = clothProfile(cloth, upper, z);
-  assert.ok(section.some(([y, h]) => y === 0.25 && h > 1.44));
-  assert.ok(section.some(([, h]) => h === 0.008));
-  assert.ok(clothFootprint(cloth, section).depth < cloth.depth);
+  const {
+    profile: section,
+    min,
+    max,
+  } = clothSurface(cloth, supportGraph(p.items));
+  assert.ok(section.some(([y, h]) => y === 0.25 && h === 1.44));
+  assert.ok(section.some(([, h]) => h === 0));
+  assert.ok(max[1] - min[1] < cloth.depth);
   assert.equal(totals(p).deskSteps, 1);
   assert.equal(totals(p).curtain, 1);
   assert.deepEqual(validateProject(p), p);
@@ -228,14 +230,14 @@ test("one sheet bridges three independent stacks across gaps, in either list ord
         0,
       );
     assert.ok(Math.abs(length - sheet.depth) < 1e-6);
-    for (const y of [-1.2, -0.7, 0, 0.7, 1.2]) {
-      const i = profile.findIndex(
-        (b, i) => i > 0 && profile[i - 1][0] <= y && b[0] >= y,
-      );
-      const a = profile[i - 1],
-        b = profile[i];
-      assert.ok(a[1] + ((b[1] - a[1]) * (y - a[0])) / (b[0] - a[0]) >= 1.407);
-    }
+    for (const [y, h] of [
+      [-1.2, 1.4],
+      [0, 1.45],
+      [1.2, 1.4],
+    ])
+      assert.ok(Math.abs(rimHeight(profile, y) - h) < 1e-6);
+    for (const gap of [-0.6, 0.6])
+      assert.ok(rimHeight(profile, gap) < 1.4, "the unsupported span sags");
   }
 });
 test("a rotated corner under the width of a sheet supports it, while distant furniture does not", () => {
@@ -249,8 +251,22 @@ test("a rotated corner under the width of a sheet supports it, while distant fur
   const far = makeItem("desk", 7, 3, { height: 2 });
   const surface = clothSurface(cloth, supportGraph([cloth, base, side, far]));
   assert.deepEqual(new Set(surface.contacts), new Set([side.id, base.id]));
-  assert.ok(Math.abs(rimHeight(surface.cross, -0.75) - 0.708) < 1e-6);
-  assert.ok(rimHeight(surface.cross, 0.5) >= 0.757);
+  assert.ok(
+    surface.points.some(
+      ([x, y, z]) =>
+        Math.abs(z - 0.7) < 1e-6 &&
+        Math.abs(x - base.x) < 0.3 &&
+        Math.abs(y - base.y) < 0.24,
+    ),
+  );
+  assert.ok(
+    surface.points.some(
+      ([x, y, z]) =>
+        Math.abs(z - 0.75) < 1e-6 &&
+        Math.abs(x - side.x) < 0.3 &&
+        Math.abs(y - side.y) < 0.24,
+    ),
+  );
   assert.ok(!surface.beneath.includes(far.id));
 });
 test("a rigid rotated footprint snaps within the edges while preserving travel along a long desk", () => {

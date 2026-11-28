@@ -656,6 +656,12 @@ main {
   border-radius: 6px;
   font-size: 12px;
 }
+#issue-chip.collision {
+  color: #94242e;
+  background: #fff1f1;
+  border-color: #cc868a;
+  font-weight: 700;
+}
 #toast {
   position: absolute;
   bottom: 71px;

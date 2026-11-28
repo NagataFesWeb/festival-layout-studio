@@ -14,7 +14,7 @@ import {
   MAX_LEVELS,
   MAX_INK_POINTS,
   round,
-} from "./model.js?v=4";
+} from "./model.js?v=5";
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -269,7 +269,10 @@ export function installGestures(ui) {
           id: Symbol(),
           x: snap(px),
           y: snap(py),
-          on: g.supports[0].id,
+          on: g.supports.find(
+            (i) =>
+              round(geometry.graph.levels.get(i.id).z + i.height) === level,
+          ).id,
         };
         const surface = clothSurface(probe, geometry.graph);
         geometry.graph.cloths.delete(probe.id);

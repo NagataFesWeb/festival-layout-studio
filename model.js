@@ -1,3 +1,5 @@
+import { body, extent, nearby, wrapOnBox } from "./shape.js?v=5";
+
 export const KEY = "fesplan.project.v3";
 export const OLD_KEYS = ["fesplan.project.v2", "fesplan.project.v1"];
 export const types = [
@@ -212,7 +214,7 @@ export function seatOn(base, unit, x, y, angle = unit.angle, magnet = true) {
 
 // Clip each tabletop to the full fabric width before projecting it onto the
 // length axis. A corner can support the sheet even when its centre line misses.
-function clothInterval(cloth, item) {
+function clothPolygon(cloth, item) {
   let poly = corners(item).map(([x, y]) =>
     rotate(x - cloth.x, y - cloth.y, -cloth.angle),
   );
@@ -232,16 +234,19 @@ function clothInterval(cloth, item) {
     }
     poly = out;
   }
+  return poly;
+}
+function supportSpan(cloth, item, top, id) {
+  const poly = clothPolygon(cloth, item);
   if (!poly.length) return null;
   const ys = poly.map((p) => p[1]),
     half = cloth.depth / 2;
   const lo = Math.max(-half, Math.min(...ys)),
     hi = Math.min(half, Math.max(...ys));
-  return hi - lo > 1e-6 ? [lo, hi] : null;
+  return hi - lo > 1e-6 ? { lo, hi, poly, top, id } : null;
 }
 
-const CLOTH_SKIN = 0.008;
-function upperRims(spans) {
+function upperRims(spans, length) {
   if (!spans.length) return [];
   // Sweep the tabletop edges. The highest active surface owns each interval.
   const sorted = [...spans].sort((a, b) => a.lo - b.lo);
@@ -278,29 +283,17 @@ function upperRims(spans) {
     while (next < sorted.length && sorted[next].lo <= lo) push(sorted[next++]);
     while (heap.length && heap[0].hi <= lo) pop();
     if (!heap.length || hi - lo < 1e-9) continue;
-    const z = heap[0].top + CLOTH_SKIN,
+    const z = heap[0].top,
       prev = bands.at(-1);
     if (prev && prev.hi === lo && prev.z === z) prev.hi = hi;
     else bands.push({ lo, hi, z });
   }
-  // Span a gap or low furniture between taller tops on opposite sides.
-  let peak = 0;
-  for (const b of bands) {
-    peak = Math.max(peak, b.z);
-    b.left = peak;
-  }
-  peak = 0;
-  const exposed = [...bands]
-    .reverse()
-    .filter((b) => {
-      peak = Math.max(peak, b.z);
-      return b.z >= Math.min(b.left, peak) - 1e-8;
-    })
-    .reverse();
+  if (!bands.length) return [];
   const rim = [];
-  for (const [i, b] of exposed.entries()) {
-    const previous = exposed[i - 1],
-      following = exposed[i + 1];
+  const spare = Math.max(0, length - (bands.at(-1).hi - bands[0].lo));
+  for (const [i, b] of bands.entries()) {
+    const previous = bands[i - 1],
+      following = bands[i + 1];
     const transition = (neighbour, edgeGap) =>
       neighbour && edgeGap < 0.002
         ? Math.min((b.hi - b.lo) / 3, 0.12, Math.max(0, neighbour.z - b.z))
@@ -309,6 +302,20 @@ function upperRims(spans) {
       b.lo + transition(previous, previous ? b.lo - previous.hi : Infinity);
     const hi =
       b.hi - transition(following, following ? following.lo - b.hi : Infinity);
+    if (previous && b.lo - previous.hi > 0.002) {
+      const gap = b.lo - previous.hi;
+      const sag = Math.min(0.24 * gap, Math.sqrt(spare * gap) * 0.35);
+      for (let k = 1; k < 8; k++) {
+        const t = k / 8;
+        rim.push([
+          previous.hi + gap * t,
+          Math.max(
+            0,
+            previous.z + (b.z - previous.z) * t - 4 * sag * t * (1 - t),
+          ),
+        ]);
+      }
+    }
     if (!rim.length || lo > rim.at(-1)[0] + 1e-9) rim.push([lo, b.z]);
     rim.push([hi, b.z]);
   }
@@ -330,14 +337,13 @@ export function rimHeight(hull, position) {
   return a[1] + ((b[1] - a[1]) * (position - a[0])) / (b[0] - a[0]);
 }
 function drapeSection(cloth, spans) {
-  const half = cloth.depth / 2,
-    skin = CLOTH_SKIN;
+  const half = cloth.depth / 2;
   if (!spans.length)
     return [
-      [-half, skin],
-      [half, skin],
+      [-half, 0],
+      [half, 0],
     ];
-  const hull = upperRims(spans);
+  const hull = upperRims(spans, cloth.depth);
   const midY = Math.max(hull[0][0], Math.min(hull.at(-1)[0], 0));
   const right = hull.findIndex((p) => p[0] >= midY),
     b = hull[right],
@@ -350,11 +356,7 @@ function drapeSection(cloth, spans) {
     const pts = [],
       edge = vertices.at(-1) ?? mid;
     let prev = mid;
-    for (const p of [
-      ...vertices,
-      [edge[0], skin],
-      [edge[0] + sign * budget, skin],
-    ]) {
+    for (const p of [...vertices, [edge[0], 0], [edge[0] + sign * budget, 0]]) {
       const distance = Math.hypot(p[0] - prev[0], p[1] - prev[1]);
       if (distance < 1e-9) continue;
       if (distance >= budget) {
@@ -384,88 +386,424 @@ function drapeSection(cloth, spans) {
     ),
   ];
 }
-export function clothProfile(cloth, base, z) {
-  const span = base && clothInterval(cloth, base);
-  return drapeSection(
-    cloth,
-    span ? [{ lo: span[0], hi: span[1], top: z }] : [],
+// A material coordinate is measured along the cloth, including its vertical
+// folds. Rows share this coordinate so their rims can be joined exactly.
+function materialRow(width, spans) {
+  const section = drapeSection({ depth: width }, spans);
+  let t = 0;
+  const row = section.map(([x, z], i) => {
+    if (i) t += Math.hypot(x - section[i - 1][0], z - section[i - 1][1]);
+    return { x, z, t };
+  });
+  function crease(x, last) {
+    if (x < row[0].x - 1e-7) return 0;
+    if (x > row.at(-1).x + 1e-7) return t;
+    const hits = row.filter((p) => Math.abs(p.x - x) < 1e-10);
+    return hits.length ? hits[last ? hits.length - 1 : 0].t : last ? t : 0;
+  }
+  const l = Math.min(...spans.map((q) => q.lo)),
+    r = Math.max(...spans.map((q) => q.hi));
+  row.folds = spans.length
+    ? [
+        0,
+        crease(l, false),
+        crease(l, true),
+        crease(r, false),
+        crease(r, true),
+        t,
+      ]
+    : [0, 0, 0, t, t, t];
+  return row;
+}
+function sampleRow(row, t) {
+  let i = 1;
+  while (i < row.length - 1 && row[i].t < t) i++;
+  const a = row[i - 1],
+    b = row[i],
+    u = Math.max(0, Math.min(1, (t - a.t) / (b.t - a.t || 1)));
+  return [a.x + (b.x - a.x) * u, a.z + (b.z - a.z) * u];
+}
+function cutAcross(span, y) {
+  if (y < span.lo - 1e-7 || y > span.hi + 1e-7) return null;
+  const xs = [];
+  for (const [i, b] of span.poly.entries()) {
+    const a = span.poly.at(i - 1);
+    if (Math.abs(y - a[1]) < 1e-7) xs.push(a[0]);
+    if (a[1] < y !== b[1] < y)
+      xs.push(a[0] + ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]));
+  }
+  if (!xs.length) return null;
+  const lo = Math.min(...xs),
+    hi = Math.max(...xs);
+  // A triangle tip still supports one material point.
+  return { lo, hi: Math.max(hi, lo + 1e-8), top: span.top, id: span.id };
+}
+
+function fabricGeometry(cloth, spans) {
+  const profile = drapeSection(cloth, spans);
+  const rim = upperRims(spans, cloth.depth);
+  const underneath = spans.filter(
+    (s) => s.lo < profile.at(-1)[0] + 1e-8 && s.hi > profile[0][0] - 1e-8,
   );
+  const edges = [
+    ...new Set(
+      underneath.flatMap((s) => [
+        s.lo,
+        s.hi,
+        ...s.poly.map((p) => p[1]).filter((y) => y > s.lo && y < s.hi),
+      ]),
+    ),
+  ].sort((a, b) => a - b);
+  const contact = new Set();
+  const width = cloth.width;
+  const divisions = Math.max(5, Math.min(36, Math.ceil(width / 0.065)));
+  const points = [],
+    faces = [],
+    rows = [];
+  const min = [Infinity, Infinity, Infinity],
+    max = [-Infinity, -Infinity, -Infinity];
+  const [c, s] = rotate(1, 0, cloth.angle);
+  function rowAt(y, z) {
+    if (!rim.length) return materialRow(width, []);
+    const v = Math.max(rim[0][0], Math.min(rim.at(-1)[0], y));
+    let cuts = underneath.map((span) => cutAcross(span, v)).filter(Boolean);
+    if (!cuts.length) {
+      // Inside an open span, interpolate the supported width at its two ends.
+      const r = edges.findIndex((e) => e > v);
+      if (r > 0) {
+        const l = edges[r - 1],
+          h = edges[r],
+          u = (v - l) / (h - l);
+        const boundsAt = (k) => {
+          const hit = underneath
+            .map((span) => cutAcross(span, k))
+            .filter(Boolean);
+          return [
+            Math.min(...hit.map((b) => b.lo)),
+            Math.max(...hit.map((b) => b.hi)),
+          ];
+        };
+        const a = boundsAt(l),
+          b = boundsAt(h);
+        cuts = [
+          {
+            lo: a[0] + (b[0] - a[0]) * u,
+            hi: a[1] + (b[1] - a[1]) * u,
+            top: z,
+          },
+        ];
+      }
+    }
+    const fall = Math.max(0, rimHeight(rim, v) - z);
+    const transverse = cuts.map((q) => ({
+      ...q,
+      top: q.id === undefined ? z : Math.max(0, q.top - fall),
+    }));
+    const row = materialRow(width, transverse);
+    if (Math.abs(y - v) < 1e-7)
+      for (const q of cuts) {
+        if (!q.id) continue;
+        if (
+          row.some((p, i) => {
+            if (!i) return false;
+            const a = row[i - 1],
+              lo = Math.max(a.x, q.lo),
+              hi = Math.min(p.x, q.hi);
+            if (hi - lo <= 1e-7) return false;
+            const at = (x) => a.z + ((p.z - a.z) * (x - a.x)) / (p.x - a.x);
+            return (
+              Math.min(at(lo), at(hi)) <= q.top + 0.00001 &&
+              Math.max(at(lo), at(hi)) >= q.top - 0.00001
+            );
+          })
+        )
+          contact.add(q.id);
+      }
+    return row;
+  }
+  function addRow(y, z) {
+    rows.push({ y, section: rowAt(y, z), index: new Map() });
+  }
+  addRow(...profile[0]);
+  for (let i = 1; i < profile.length; i++) {
+    const [y, z] = profile[i],
+      [y0, z0] = profile[i - 1];
+    // Sample vertices of rotated tops and the interiors between them.
+    const cuts = edges.filter((v) => v > y0 + 1e-7 && v < y - 1e-7);
+    let last = y0;
+    for (const v of [...cuts, y]) {
+      if (v - last > 0.08) {
+        const mid = (last + v) / 2;
+        addRow(mid, z0 + ((z - z0) * (mid - y0)) / (y - y0));
+      }
+      addRow(v, y === y0 ? z : z0 + ((z - z0) * (v - y0)) / (y - y0));
+      last = v;
+    }
+  }
+  function vertex(row, t) {
+    if (row.index.has(t)) return row.index.get(t);
+    const [x, z] = sampleRow(row.section, t);
+    const idx =
+      points.push([
+        cloth.x + x * c - row.y * s,
+        cloth.y + x * s + row.y * c,
+        z,
+      ]) - 1;
+    row.index.set(t, idx);
+    points[idx].forEach((n, i) => {
+      min[i] = Math.min(min[i], n);
+      max[i] = Math.max(max[i], n);
+    });
+    return idx;
+  }
+  for (let j = 1; j < rows.length; j++) {
+    const a = rows[j - 1],
+      b = rows[j];
+    // Join corresponding seams (floor, hanging side, top, opposite side).
+    // Joining only by material distance would cut diagonally through a
+    // rotated tabletop as the position of its edge changes between rows.
+    for (let part = 0; part < 5; part++) {
+      const [a0, a1] = a.section.folds.slice(part, part + 2),
+        [b0, b1] = b.section.folds.slice(part, part + 2);
+      const span = Math.max(a1 - a0, b1 - b0);
+      if (span < 1e-8) continue;
+      const count = Math.max(1, Math.ceil((divisions * span) / width));
+      const stops = new Set(
+        Array.from({ length: count + 1 }, (_, i) => i / count),
+      );
+      function addBreaks(section, lo, hi) {
+        for (const p of section)
+          if (p.t > lo + 1e-7 && p.t < hi - 1e-7)
+            stops.add((p.t - lo) / (hi - lo));
+      }
+      addBreaks(a.section, a0, a1);
+      addBreaks(b.section, b0, b1);
+      const ts = [...stops].sort((x, y) => x - y);
+      let p = vertex(a, a0),
+        w = vertex(b, b0);
+      for (const t of ts.slice(1)) {
+        const q = vertex(a, a0 + t * (a1 - a0)),
+          v = vertex(b, b0 + t * (b1 - b0));
+        faces.push([p, q, v], [p, v, w]);
+        p = q;
+        w = v;
+      }
+    }
+  }
+  return {
+    profile,
+    points,
+    faces,
+    min,
+    max,
+    beneath: [...new Set(underneath.map((s) => s.id))],
+    contacts: [...contact],
+  };
+}
+
+// Fold a sheet over one rectangular top in the furniture's own frame. This
+// preserves the shape of an obliquely hung sheet and the fabric at its corners.
+function overTable(cloth, base, top, spans) {
+  const material = corners(cloth).map(([x, y]) =>
+    rotate(x - base.x, y - base.y, -base.angle),
+  );
+  const points = [],
+    faces = [];
+  const [c, s] = rotate(1, 0, base.angle),
+    hw = base.width / 2,
+    hd = base.depth / 2;
+  function axisCuts(k, r) {
+    const values = material.map((p) => p[k]),
+      lo = Math.min(...values),
+      hi = Math.max(...values);
+    const steps = Math.min(36, Math.max(3, Math.ceil((hi - lo) / 0.095)));
+    return [
+      ...new Set([
+        ...Array.from(
+          { length: steps + 1 },
+          (_, i) => lo + ((hi - lo) * i) / steps,
+        ),
+        ...[-r - top, -r, r, r + top].filter((v) => v > lo && v < hi),
+      ]),
+    ].sort((a, b) => a - b);
+  }
+  function clipped(poly, k, bound, sign) {
+    const out = [];
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly.at(i - 1),
+        b = poly[i],
+        da = (a[k] - bound) * sign,
+        db = (b[k] - bound) * sign;
+      if (da < 0 !== db < 0)
+        out.push(a.map((v, k) => v + ((b[k] - v) * da) / (da - db)));
+      if (db <= 0) out.push(b);
+    }
+    return out;
+  }
+  const indices = new Map();
+  function vertex([x, y]) {
+    const key = Math.round(x * 1e7) + "," + Math.round(y * 1e7);
+    if (indices.has(key)) return indices.get(key);
+    const u = Math.max(-hw, Math.min(hw, x)),
+      v = Math.max(-hd, Math.min(hd, y));
+    const dx = x - u,
+      dy = y - v,
+      r = Math.hypot(dx, dy);
+    // A slight flare keeps adjacent folds apart on the way to the floor.
+    const flare =
+      0.11 + 0.035 * Math.sin(26 * (Math.abs(dx) > Math.abs(dy) ? v : u));
+    const vertical = Math.sqrt(1 - flare * flare),
+      drop = Math.min(top, r * vertical);
+    const resting = drop / vertical,
+      reach = resting * flare + (r - resting);
+    const px = u + (r ? (dx / r) * reach : 0),
+      py = v + (r ? (dy / r) * reach : 0);
+    const idx =
+      points.push([
+        base.x + px * c - py * s,
+        base.y + px * s + py * c,
+        Math.max(0, top - drop),
+      ]) - 1;
+    indices.set(key, idx);
+    return idx;
+  }
+  const xs = axisCuts(0, hw),
+    ys = axisCuts(1, hd);
+  for (let j = 1; j < ys.length; j++) {
+    const strip = clipped(clipped(material, 1, ys[j - 1], -1), 1, ys[j], 1);
+    for (let i = 1; i < xs.length; i++) {
+      const poly = clipped(clipped(strip, 0, xs[i - 1], -1), 0, xs[i], 1).map(
+        vertex,
+      );
+      for (let k = 2; k < poly.length; k++)
+        if (
+          poly[0] !== poly[k - 1] &&
+          poly[k - 1] !== poly[k] &&
+          poly[k] !== poly[0]
+        )
+          faces.push([poly[0], poly[k - 1], poly[k]]);
+    }
+  }
+  return {
+    points,
+    faces,
+    ...extent(points),
+    profile: drapeSection(cloth, spans),
+    beneath: [...new Set(spans.map((q) => q.id))],
+    contacts: [base.id],
+  };
 }
 export function clothSurface(cloth, graph) {
   graph.cloths ??= new Map();
   if (graph.cloths.has(cloth.id)) return graph.cloths.get(cloth.id);
-  const spans = [];
-  const reach = Math.hypot(cloth.width, cloth.depth) / 2;
+  const spans = [],
+    reach = Math.hypot(cloth.width, cloth.depth) / 2;
+  const anchor = graph.byId.get(cloth.on);
+  const anchoredHeight = anchor
+    ? graph.levels.get(anchor.id).z + anchor.height
+    : 0;
+  function add(item, z, id) {
+    if (z - anchoredHeight > 2 * reach) return;
+    const span = supportSpan(cloth, item, z, id);
+    if (span) spans.push(span);
+  }
   if (cloth.on)
     for (const part of graph.byId.values()) {
-      if (!isSupport(part.type)) continue;
       if (
-        Math.hypot(part.x - cloth.x, part.y - cloth.y) >=
-        reach + Math.hypot(part.width, part.depth) / 2
+        !isSupport(part.type) ||
+        Math.hypot(part.x - cloth.x, part.y - cloth.y) >
+          reach + Math.hypot(part.width, part.depth) / 2
       )
         continue;
-      const span = clothInterval(cloth, part);
-      if (span)
-        spans.push({
-          id: part.id,
-          lo: span[0],
-          hi: span[1],
-          top: graph.levels.get(part.id).z + part.height,
-        });
+      const bottom = graph.levels.get(part.id).z;
+      if (part.type === "chair") {
+        // Across the two back posts the fabric climbs from the seat to the
+        // backrest. Most of the seat remains at its actual (lower) height.
+        const ledge = (v, d, w, h) => {
+          const [dx, dy] = rotate(0, part.depth * v, part.angle);
+          add(
+            {
+              ...part,
+              x: part.x + dx,
+              y: part.y + dy,
+              width: part.width * w,
+              depth: part.depth * d,
+            },
+            bottom + part.height * h,
+            part.id,
+          );
+        };
+        ledge(-0.05, 0.84, 0.98, 0.554);
+        ledge(0.414, 0.11, 1, 1);
+        for (let k = 0; k < 5; k++)
+          ledge(
+            0.22 + (k + 0.5) * 0.028,
+            0.028,
+            1,
+            0.554 + (0.446 * (k + 1)) / 5,
+          );
+      } else add(part, bottom + part.height, part.id);
     }
-  const profile = drapeSection(cloth, spans);
-  const beneath = spans.filter(
-    (s) => s.lo < profile.at(-1)[0] && s.hi > profile[0][0],
+  const highest = spans.reduce(
+    (best, q) => (!best || q.top > best.top ? q : best),
+    null,
   );
-  // A second upper envelope across the width lets the lower table meet
-  // the fabric when neighbours have the same lengthwise projection.
-  const footprint = clothFootprint(cloth, profile);
-  const across = {
-    ...footprint,
-    width: footprint.depth,
-    depth: footprint.width,
-    angle: cloth.angle - 90,
-  };
-  const crossSpans = beneath.flatMap((s) => {
-    const span = clothInterval(across, graph.byId.get(s.id));
-    return span ? [{ ...s, lo: span[0], hi: span[1] }] : [];
-  });
-  const cross = upperRims(crossSpans);
-  const sideContact = new Set(
-    crossSpans
-      .filter(
-        (s) =>
-          Math.min(rimHeight(cross, s.lo), rimHeight(cross, s.hi)) <=
-          s.top + CLOTH_SKIN + 1e-6,
-      )
-      .map((s) => s.id),
-  );
-  const contacts = beneath.filter(
-    (s) =>
-      sideContact.has(s.id) ||
-      profile.some((b, i) => {
-        if (!i) return false;
-        const a = profile[i - 1],
-          lo = Math.max(a[0], s.lo),
-          hi = Math.min(b[0], s.hi);
-        if (hi - lo < 1e-7) return false;
-        const at = (y) => a[1] + ((b[1] - a[1]) * (y - a[0])) / (b[0] - a[0]);
-        return (
-          Math.min(at(lo), at(hi)) <= s.top + 0.009 &&
-          Math.max(at(lo), at(hi)) >= s.top + 0.007
+  const base = highest && graph.byId.get(highest.id);
+  const single =
+    base &&
+    base.type !== "chair" &&
+    spans.every(
+      (q) =>
+        q.id === base.id ||
+        corners(graph.byId.get(q.id)).every(
+          ([x, y]) => supportPoint(base, x, y).inside,
+        ),
+    );
+  let result = single
+    ? overTable(cloth, base, highest.top, spans)
+    : fabricGeometry(cloth, spans);
+  // If the ends of a short sheet cannot reach either side of a large gap,
+  // let it hang from its actual mounting point instead of suspending it.
+  if (spans.length && !result.contacts.length) {
+    const primary = spans.filter((s) => s.id === anchor?.id);
+    if (primary.length && anchor.type !== "chair")
+      result = overTable(cloth, anchor, anchoredHeight, primary);
+    else result = fabricGeometry(cloth, primary);
+  }
+  // Keep the renderer, picking and interference checks on the same surface.
+  const solids = single
+    ? []
+    : result.beneath.flatMap((id) => {
+        const part = graph.byId.get(id);
+        return body(part, graph.levels.get(id).z).boxes.filter((b) =>
+          nearby(result, b),
         );
-      }),
-  );
-  const result = {
-    profile,
-    cross,
-    beneath: beneath.map((s) => s.id),
-    contacts: contacts.map((s) => s.id),
-  };
+      });
+  if (solids.length) {
+    const triangles = [];
+    for (const indices of result.faces) {
+      const points = indices.map((i) => result.points[i]),
+        bounds = extent(points);
+      let patches = null;
+      for (const box of solids) {
+        if (!nearby(bounds, box) && !patches) continue;
+        if (!patches) patches = wrapOnBox({ points, ...bounds }, box);
+        else
+          patches = patches.flatMap(
+            (p) => wrapOnBox({ points: p, ...extent(p) }, box) ?? [p],
+          );
+      }
+      if (patches)
+        for (const patch of patches)
+          triangles.push(patch.map((p) => result.points.push(p) - 1));
+      else triangles.push(indices);
+    }
+    result.faces = triangles;
+    Object.assign(result, extent(result.points));
+  }
   graph.cloths.set(cloth.id, result);
   return result;
 }
-
 // Orient the length along the selected supports and size a single sheet so
 // both outer ends can hang to the floor. All dimensions stay editable.
 export function curtainAcross(graph, roots) {
@@ -515,24 +853,37 @@ export function curtainAcross(graph, roots) {
     Math.hypot(a.x - x, a.y - y) <= Math.hypot(b.x - x, b.y - y) ? a : b,
   );
   const width = Math.max(0.05, Math.ceil((hiX - loX - 1e-8) * 100) / 100);
-  const top = Math.max(...tops.map((i) => graph.levels.get(i.id).z + i.height));
-  const depth = Math.min(
-    20,
-    Math.ceil((hiY - loY + 2 * top + 0.02) * 100) / 100,
-  );
   if (width > 20 || hiY - loY > 20.000001) return null;
-  return makeItem("curtain", x, y, { on: base.id, width, depth, angle });
-}
-export function clothFootprint(item, profile) {
-  const start = profile[0][0],
-    end = profile.at(-1)[0],
-    [dx, dy] = rotate(0, (start + end) / 2, item.angle);
-  return {
-    ...item,
-    x: item.x + dx,
-    y: item.y + dy,
-    depth: Math.max(0.008, end - start),
-  };
+  const cloth = makeItem("curtain", x, y, {
+    on: base.id,
+    width,
+    depth: 20,
+    angle,
+  });
+  const spans = tops
+    .map((i) =>
+      supportSpan(cloth, i, graph.levels.get(i.id).z + i.height, i.id),
+    )
+    .filter(Boolean);
+  const rim = upperRims(spans, 20);
+  const midY = Math.max(rim[0][0], Math.min(rim.at(-1)[0], 0)),
+    mid = [midY, rimHeight(rim, midY)];
+  function toFloor(side) {
+    let previous = mid,
+      needed = 0;
+    for (const p of side) {
+      needed += Math.hypot(p[0] - previous[0], p[1] - previous[1]);
+      previous = p;
+    }
+    return needed + previous[1] * 1.012;
+  }
+  const left = toFloor(rim.filter((p) => p[0] < midY).reverse()) - midY;
+  const right = toFloor(rim.filter((p) => p[0] > midY)) + midY;
+  cloth.depth = Math.min(
+    20,
+    Math.ceil((2 * Math.max(left, right) + 0.01) * 100) / 100,
+  );
+  return cloth;
 }
 export const makeItem = (type, x, y, extras = {}) => ({
   id: crypto.randomUUID(),
@@ -629,10 +980,12 @@ function intersects(points, z) {
   const axes = [
     [1, 0],
     [0, 1],
-    ...[0, 1].map((i) => [
-      points[i + 1][1] - points[i][1],
-      points[i][0] - points[i + 1][0],
-    ]),
+    ...points
+      .map(([x, y], i) => {
+        const p = points[(i + 1) % points.length];
+        return [p[1] - y, x - p[0]];
+      })
+      .filter(([x, y]) => Math.abs(x) + Math.abs(y) > 1e-10),
   ];
   return axes.every(([a, b]) => {
     const p = points.map(([x, y]) => a * x + b * y),
@@ -683,9 +1036,24 @@ function coveredByZones(points, zones) {
 }
 export function placementIssue(project, item, graph) {
   if (item.type === "curtain" && item.on) {
-    graph ??= supportGraph(project.items);
-    const { profile } = clothSurface(item, graph);
-    item = clothFootprint(item, profile);
+    const mesh = clothSurface(item, graph ?? supportGraph(project.items));
+    if (
+      mesh.min[0] < -1e-5 ||
+      mesh.min[1] < -1e-5 ||
+      mesh.max[0] > project.room.width + 1e-5 ||
+      mesh.max[1] > project.room.depth + 1e-5
+    )
+      return "会場の外";
+    if (!project.zones.length) return "";
+    const allowed = project.zones.filter((z) => z.kind === "allowed"),
+      blocked = project.zones.filter((z) => z.kind === "blocked");
+    let outside = false;
+    for (const face of mesh.faces) {
+      const points = face.map((i) => mesh.points[i]);
+      if (blocked.some((z) => intersects(points, z))) return "除外範囲と重複";
+      if (allowed.length && !coveredByZones(points, allowed)) outside = true;
+    }
+    return outside ? "設置可能範囲の外" : "";
   }
   const p = corners(item);
   if (!inside(p, { x: 0, y: 0, ...project.room })) return "会場の外";

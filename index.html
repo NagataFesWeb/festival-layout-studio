@@ -10,7 +10,7 @@
     />
     <title>FesPlan | 文化祭レイアウトCAD</title>
     <link rel="icon" href="mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="style.css?v=4" />
+    <link rel="stylesheet" href="style.css?v=5" />
   </head>
   <body>
     <a class="skip" href="#scene">配置図へ移動</a>
@@ -231,7 +231,12 @@
               data-icon="maximize"
             ></button>
           </div>
-          <button id="issue-chip" hidden></button>
+          <button
+            id="issue-chip"
+            title="配置の警告を一覧で確認"
+            aria-live="polite"
+            hidden
+          ></button>
           <div id="toast" role="status" aria-live="polite"></div>
         </section>
         <section class="inventory" aria-label="使用数">
@@ -309,6 +314,6 @@
         <div class="dialog-foot" id="dialog-foot"></div>
       </form>
     </dialog>
-    <script type="module" src="app.js?v=4"></script>
+    <script type="module" src="app.js?v=5"></script>
   </body>
 </html>

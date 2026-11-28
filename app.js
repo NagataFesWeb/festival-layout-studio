@@ -29,13 +29,14 @@ import {
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=4";
-import { drawScene, drawThumb } from "./drawing.js?v=4";
-import { installGestures } from "./gestures.js?v=4";
+} from "./model.js?v=5";
+import { interferences } from "./interference.js?v=5";
+import { drawScene, drawThumb } from "./drawing.js?v=5";
+import { installGestures } from "./gestures.js?v=5";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
-  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=4#' +
+  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=5#' +
   name +
   '"></use></svg>';
 for (const el of document.querySelectorAll("[data-icon]"))
@@ -161,6 +162,18 @@ function paint() {
       ...interaction?.options(),
       activeIds,
     });
+    if (geometry) {
+      const chip = $("issue-chip"),
+        pairs = geometry.collisions.pairs,
+        ranges = geometry.rangeIssues;
+      const parts = [];
+      if (pairs) parts.push("干渉 " + pairs + "組");
+      if (ranges) parts.push("範囲 " + ranges + "件");
+      const message = parts.join(" · ");
+      if (chip.textContent !== message) chip.textContent = message;
+      chip.hidden = !message;
+      chip.classList.toggle("collision", pairs > 0);
+    }
     const handle = $("rotate-handle"),
       h = geometry?.handle;
     handle.hidden = !h;
@@ -307,12 +320,7 @@ function renderMain() {
   );
   if (multi)
     $("view-status").textContent = "タップ・囲んで選択 · ドラッグで一括移動";
-  const warnings = project.items.filter((i) =>
-    placementIssue(project, i, graph),
-  );
-  $("issue-chip").hidden = !warnings.length;
-  $("issue-chip").textContent = "範囲を確認 · " + warnings.length + " 件";
-  $("issue-chip").title = "該当する配置を一覧で確認";
+
   $("room-settings").title =
     "会場寸法・設置範囲を編集（指定範囲 " + area + " 件）";
   renderAxis();
@@ -410,13 +418,35 @@ function itemName(item) {
   }
   return partName(item) + " " + String(n).padStart(2, "0");
 }
+function warningText(i, graph) {
+  const range = placementIssue(project, i, graph),
+    record = interferences(graph).members.get(i.id);
+  if (!record) return range;
+  if (!graph.itemLabels) {
+    graph.itemLabels = new Map();
+    const numbers = new Map();
+    for (const part of graph.byId.values()) {
+      const n = (numbers.get(part.type) ?? 0) + 1;
+      numbers.set(part.type, n);
+      graph.itemLabels.set(
+        part.id,
+        partName(part) + " " + String(n).padStart(2, "0"),
+      );
+    }
+  }
+  const partners = record.ids.map((id) => graph.itemLabels.get(id)).join("、");
+  const rest = record.count - record.ids.length;
+  return [partners + (rest ? " ほか" + rest + "個" : "") + "と干渉", range]
+    .filter(Boolean)
+    .join(" ／ ");
+}
 function listPanel(issues = false) {
   const counts = Object.fromEntries([...types, "box"].map((t) => [t, 0])),
     graph = supportGraph(project.items);
   const list = project.items
     .map((i) => {
       const n = ++counts[i.type],
-        warning = placementIssue(project, i, graph);
+        warning = warningText(i, graph);
       if (issues && !warning) return "";
       return (
         '<button class="list-row ' +
@@ -429,7 +459,7 @@ function listPanel(issues = false) {
         " " +
         String(n).padStart(2, "0") +
         "<small>" +
-        (warning ||
+        (escape(warning) ||
           (i.on
             ? i.type === "curtain"
               ? "掛けた暗幕"
@@ -441,7 +471,7 @@ function listPanel(issues = false) {
     .join("");
   return (
     '<section class="side-section list-section"><div class="section-head"><h2>' +
-    (issues ? "範囲の確認" : "配置したパーツ") +
+    (issues ? "配置の警告" : "配置したパーツ") +
     "</h2></div>" +
     (list || '<p class="hint">該当するパーツはありません。</p>') +
     "</section>"
@@ -452,7 +482,7 @@ function inspector(i) {
     f = (label, k, min, max, step = "any") =>
       numberField(label, k, i[k], min, max, step);
   const graph = supportGraph(project.items),
-    warning = placementIssue(project, i, graph);
+    warning = warningText(i, graph);
   const mounted = i.on ? graph.byId.get(i.on) : null;
   return (
     '<section class="side-section inspector"><button class="crumb" data-action="parts">' +
@@ -467,7 +497,7 @@ function inspector(i) {
     ">" +
     icon("triangle-alert") +
     " <span>" +
-    warning +
+    escape(warning) +
     "</span></p>" +
     '<fieldset><legend>配置</legend><div class="fields">' +
     f("X 座標 (m)", "x", -1000, 1000) +
@@ -843,7 +873,7 @@ $("side-content").addEventListener("change", (e) => {
   el.value = i[el.name];
   remember(before);
   renderMain();
-  const warning = placementIssue(project, i),
+  const warning = warningText(i, supportGraph(project.items)),
     note = $("side-content").querySelector(".issue-note");
   note.hidden = !warning;
   note.querySelector("span").textContent = warning;
@@ -882,6 +912,7 @@ $("group-drape").onclick = drapeGroup;
 $("zoom-in").onclick = () => zoom(1.2);
 $("zoom-out").onclick = () => zoom(1 / 1.2);
 $("issue-chip").onclick = () => {
+  tool = "select";
   showParts("issues");
   drawer(true);
 };
@@ -1198,7 +1229,7 @@ $("box-stat").onclick = () => {
 $("help").onclick = () =>
   modal(
     "使い方・ショートカット",
-    '<h3>スマホ・マウスの操作</h3><ul class="help-list"><li>立体図の余白をドラッグすると視点が回ります。平面図の余白や手のツールでは画面を移動します。2本指で平行移動と拡大・縮小ができます。</li><li>パーツをタップし、青い回転ハンドルをドラッグして向きを変えます。ハンドルを押すと90°回転します。</li><li>机・椅子を別の机・椅子に重ね、緑色の枠が出たら指を離します。離した位置に載るので、長い天板の左右に分けて置けます。上の物をドラッグすれば個別に取り出せます。下の家具を動かすと、その上の物も一緒に動きます。</li><li>「複数選択」で机を順にタップし、「暗幕を渡す」を押すと、選んだ天板に合わせた1枚の暗幕が掛かります。「コピー」やドラッグで選んだ積み重ねを一括操作できます。</li><li>暗幕を天板にドラッグすると、布が届く範囲の天板をまたぎ、余った部分が縁から垂れます。家具の編集欄にある「暗幕を掛ける」でも追加できます。</li><li>平面図の「メモ」で手書きできます。消しゴムは触れた線を消します。</li><li>「独自パーツを作成」で名前と箱の寸法を登録します。同じパーツはライブラリから追加できます。</li><li>画面下の「固定テープ」で机・椅子を積むごとの使用量を決めます。机3段なら上に載せた机2台分です。</li><li>会場設定で実寸と区画を入力できます。「保存」と「読み込み」でメモを含む配置を共有できます。</li></ul><h3>キーボード</h3><div class="help-keys"><kbd>V / H</kbd>選択 / 画面移動<kbd>R</kbd>選択パーツを90°回転<kbd>矢印</kbd>選択パーツを10 cm移動<kbd>Delete</kbd>選択パーツを削除<kbd>Ctrl / ⌘ + Z</kbd>元に戻す<kbd>ホイール</kbd>拡大・縮小</div>',
+    '<h3>スマホ・マウスの操作</h3><ul class="help-list"><li>立体図の余白をドラッグすると視点が回ります。平面図の余白や手のツールでは画面を移動します。2本指で平行移動と拡大・縮小ができます。</li><li>パーツをタップし、青い回転ハンドルをドラッグして向きを変えます。ハンドルを押すと90°回転します。</li><li>机・椅子を別の机・椅子に重ね、緑色の枠が出たら指を離します。離した位置に載るので、長い天板の左右に分けて置けます。上の物をドラッグすれば個別に取り出せます。下の家具を動かすと、その上の物も一緒に動きます。</li><li>「複数選択」で机を順にタップし、「暗幕を渡す」を押すと、選んだ天板に合わせた1枚の暗幕が掛かります。「コピー」やドラッグで選んだ積み重ねを一括操作できます。</li><li>暗幕を天板にドラッグすると、布が届く範囲の天板をまたぎ、余った部分が縁から垂れます。家具の編集欄にある「暗幕を掛ける」でも追加できます。</li><li>赤い破線は物体の干渉を示します。「干渉」を押すと相手の名前が分かります。</li><li>平面図の「メモ」で手書きできます。消しゴムは触れた線を消します。</li><li>「独自パーツを作成」で名前と箱の寸法を登録します。同じパーツはライブラリから追加できます。</li><li>画面下の「固定テープ」で机・椅子を積むごとの使用量を決めます。机3段なら上に載せた机2台分です。</li><li>会場設定で実寸と区画を入力できます。「保存」と「読み込み」でメモを含む配置を共有できます。</li></ul><h3>キーボード</h3><div class="help-keys"><kbd>V / H</kbd>選択 / 画面移動<kbd>R</kbd>選択パーツを90°回転<kbd>矢印</kbd>選択パーツを10 cm移動<kbd>Delete</kbd>選択パーツを削除<kbd>Ctrl / ⌘ + Z</kbd>元に戻す<kbd>ホイール</kbd>拡大・縮小</div>',
     '<button type="button" class="button primary" data-close>閉じる</button>',
   );
 function exportFile() {
