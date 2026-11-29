@@ -5,9 +5,9 @@ import {
   supportGraph,
   stackRoot,
   clothSurface,
-} from "./model.js?v=7";
-import { clothFaces } from "./shape.js?v=7";
-import { interferences } from "./interference.js?v=7";
+} from "./model.js?v=8";
+import { clothFaces } from "./shape.js?v=8";
+import { interferences } from "./interference.js?v=8";
 
 const rad = (n) => (n * Math.PI) / 180;
 const TAU = Math.PI * 2;
@@ -358,11 +358,13 @@ function projectCloth(mesh, cam, screen) {
   if (!cam.plan) faces.sort((a, b) => a.depth - b.depth);
   return { points, faces };
 }
-function drawCloth(ctx, paint, layer = "all") {
+function drawCloth(ctx, paint, layer = "all", warning = false) {
   let shade = -1;
   function flush() {
     if (shade < 0) return;
-    ctx.fillStyle = ctx.strokeStyle = clothColors[shade];
+    ctx.fillStyle = ctx.strokeStyle = warning
+      ? ["#814047", "#794047", "#6b363f", "#562c34"][shade]
+      : clothColors[shade];
     ctx.fill();
     ctx.lineWidth = 0.45;
     ctx.stroke();
@@ -449,6 +451,7 @@ const geometryFields = [
   "depth",
   "height",
   "pitch",
+  "supportRows",
 ];
 function sceneGraph(items) {
   const cached = sceneCache.get(items);
@@ -750,7 +753,12 @@ export function drawScene(canvas, project, selected, options = {}) {
         item.id,
         projectCloth(clothSurface(item, graph), cam, project2),
       );
-    return drawCloth(ctx, projected.get(item.id), layer);
+    return drawCloth(
+      ctx,
+      projected.get(item.id),
+      layer,
+      collisions.members.has(item.id),
+    );
   }
   function drawItem(item) {
     const { z, depth } = graph.levels.get(item.id);
@@ -765,7 +773,12 @@ export function drawScene(canvas, project, selected, options = {}) {
       coords = [...base.map(([x, y]) => atHeight(x, y)), ...top];
     }
     const outline = hull(coords);
-    hits.push({ id: item.id, polygon: outline, top });
+    hits.push({
+      id: item.id,
+      polygon: outline,
+      top,
+      cloth: projected.get(item.id),
+    });
     const selectedHere =
         item.id === selected || options.activeIds?.has(item.id),
       issue = placementIssue(project, item, graph);
@@ -823,7 +836,7 @@ export function drawScene(canvas, project, selected, options = {}) {
     ctx.save();
     ctx.setLineDash([6, 3]);
     for (const h of hits)
-      if (collisions.members.has(h.id)) {
+      if (!h.cloth && collisions.members.has(h.id)) {
         path(
           ctx,
           [...h.polygon, h.polygon[0]],
@@ -922,13 +935,25 @@ export function drawScene(canvas, project, selected, options = {}) {
       hits.findLast((i) => accept(i.id) && contains(i.top, x, y))?.id,
     graph,
     hit: (x, y, accept = () => true) =>
-      hits.findLast((i) => accept(i.id) && contains(i.polygon, x, y))?.id,
+      hits.findLast(
+        (i) =>
+          accept(i.id) &&
+          contains(i.polygon, x, y) &&
+          (!i.cloth ||
+            i.cloth.faces.some((f) =>
+              contains(
+                f.indices.map((k) => i.cloth.points[k]),
+                x,
+                y,
+              ),
+            )),
+      )?.id,
     scale,
     frame: { scale, ox, oy },
   };
 }
 function hull(pts) {
-  const sorted = pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const sorted = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const half = (arr) => {
     const out = [];
     for (const p of arr) {

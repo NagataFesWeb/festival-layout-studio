@@ -76,6 +76,52 @@ test("crossing sheets register interference in the space between their desks", (
   assert.equal(report.pairs, 1);
   assert.deepEqual(report.members.get(sheets[0].id).ids, [sheets[1].id]);
 });
+test("a row curtain covers both sides of staggered stacks and does not attach to adjacent chairs", () => {
+  const p = makeProject(false),
+    roots = [],
+    topIds = [];
+  for (let i = 0; i < 3; i++) {
+    let parent;
+    for (let k = 0; k < 3; k++) {
+      parent = makeItem(
+        "desk",
+        2 + i * 0.83 + k * 0.03,
+        3 + (i === 2 ? k * 0.018 : 0),
+        { angle: 5 * k, ...(parent ? { on: parent.id } : {}) },
+      );
+      if (!k) roots.push(parent.id);
+      p.items.push(parent);
+    }
+    topIds.push(parent.id);
+    p.items.push(makeItem("chair", 2 + i * 0.83, 3.65));
+  }
+  const endChair = makeItem("chair", 4.7, 3.03);
+  p.items.push(endChair);
+  const sheet = curtainAcross(supportGraph(p.items), roots);
+  p.items.push(sheet);
+  const restored = validateProject(JSON.parse(JSON.stringify(p))),
+    g = supportGraph(restored.items),
+    mesh = clothSurface(g.byId.get(sheet.id), g);
+  assert.deepEqual(new Set(mesh.contacts), new Set(topIds));
+  assert.equal(interferences(g).pairs, 0);
+  for (const sign of [-1, 1]) {
+    const low = mesh.points.filter(
+      ([x, y, z]) => z < 0.08 && (y - sheet.y) * sign > 0.2,
+    );
+    assert.ok(
+      Math.max(...low.map((p) => p[0])) - Math.min(...low.map((p) => p[0])) > 2,
+      "a continuous full-length hem on each side",
+    );
+  }
+  const frontChair = p.items.find((i) => i.type === "chair");
+  frontChair.y = mesh.max[1];
+  assert.ok(
+    collisions(...p.items)
+      .members.get(frontChair.id)
+      ?.ids.includes(sheet.id),
+    "a real collision with a chair is still reported",
+  );
+});
 test("a collision reports both partners and clears after moving one object or restoring a layout", () => {
   const a = makeItem("locker", 2, 2),
     b = makeItem("person", 2, 2),

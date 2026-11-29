@@ -1,4 +1,4 @@
-import { body, extent, nearby, wrapOnBox } from "./shape.js?v=7";
+import { body, extent, nearby, wrapOnBox } from "./shape.js?v=8";
 
 export const KEY = "fesplan.project.v3";
 export const OLD_KEYS = ["fesplan.project.v2", "fesplan.project.v1"];
@@ -169,11 +169,20 @@ export function stackSelection(graph, roots) {
 export function selectedStacks(graph, roots) {
   return stackSelection(graph, roots).poses;
 }
+export function remapCurtainRows(item, ids) {
+  if (!item.supportRows) return;
+  const rows = item.supportRows
+    .filter((id) => ids.has(id))
+    .map((id) => ids.get(id));
+  if (rows.length) item.supportRows = rows;
+  else delete item.supportRows;
+}
 export function copyStacks(poses, dx, dy) {
   if (!poses.length) return [];
   const ids = new Map(poses.map(({ item }) => [item.id, crypto.randomUUID()]));
   const copies = poses.map((p) => {
     const item = { ...p.item, id: ids.get(p.item.id) };
+    remapCurtainRows(item, ids);
     if (ids.has(item.on)) item.on = ids.get(item.on);
     else delete item.on;
     return { ...p, item };
@@ -723,6 +732,69 @@ function overTable(cloth, base, top, spans) {
     contacts: [base.id],
   };
 }
+// A row curtain is folded along the two outer rails of the selected tops.
+// Keep its broad side panels continuous across gaps between adjacent desks.
+function rowCurtain(cloth, spans, contactsOnly) {
+  const profile = drapeSection(cloth, spans),
+    half = cloth.width / 2;
+  const contacts = new Set(),
+    underneath = [];
+  for (const s of spans) {
+    if (s.hi < profile[0][0] || s.lo > profile.at(-1)[0]) continue;
+    underneath.push(s);
+    if (
+      profile.some(([y, z], i) => {
+        if (!i) return false;
+        const [a, h] = profile[i - 1],
+          lo = Math.max(a, s.lo),
+          hi = Math.min(y, s.hi);
+        if (hi - lo < 1e-7) return false;
+        const height = (t) => h + ((z - h) * (t - a)) / (y - a);
+        return (
+          Math.min(height(lo), height(hi)) <= s.top + 1e-6 &&
+          Math.max(height(lo), height(hi)) >= s.top - 1e-6
+        );
+      })
+    )
+      contacts.add(s.id);
+  }
+  if (contactsOnly) return { contacts: [...contacts] };
+  const xs = underneath.flatMap((s) => s.poly.map((p) => p[0])),
+    lo = Math.max(-half, Math.min(...xs)),
+    hi = Math.min(half, Math.max(...xs));
+  const points = [],
+    faces = [],
+    [c, s] = rotate(1, 0, cloth.angle);
+  for (const [y, z] of profile) {
+    const left = lo + half,
+      right = half - hi;
+    const row = [
+      [lo - Math.max(0, left - z), Math.max(0, z - left)],
+      [lo, Math.max(0, z - left)],
+      [lo, z],
+      [hi, z],
+      [hi, Math.max(0, z - right)],
+      [hi + Math.max(0, right - z), Math.max(0, z - right)],
+    ];
+    const start = points.length;
+    for (const [x, h] of row)
+      points.push([cloth.x + c * x - s * y, cloth.y + s * x + c * y, h]);
+    if (start)
+      for (let j = 0; j < row.length - 1; j++) {
+        const a = start - row.length + j,
+          b = start + j;
+        faces.push([a, a + 1, b + 1], [a, b + 1, b]);
+      }
+  }
+  return {
+    profile,
+    points,
+    faces,
+    ...extent(points),
+    contacts: [...contacts],
+    beneath: underneath.map((s) => s.id),
+  };
+}
 function floorSheet(cloth) {
   const points = corners(cloth).map(([x, y]) => [x, y, 0]);
   return {
@@ -744,6 +816,52 @@ function floorSheet(cloth) {
 // Reuse unaffected sheets when another object moves. World height matters
 // here because moving or resizing a lower desk can raise the entire stack.
 const savedSurfaces = new WeakMap();
+// Angle a hanging edge out just enough to clear the supporting stack.
+function avoidLowerTiers(mesh, cloth, graph, lowerIds) {
+  if (!lowerIds.size || !mesh.contacts.length) return;
+  const local = (x, y) => rotate(x - cloth.x, y - cloth.y, -cloth.angle);
+  const bounds = (parts) => {
+    const pts = parts.flatMap(corners).map((p) => local(...p));
+    return [0, 1].map((k) => [
+      Math.min(...pts.map((p) => p[k])),
+      Math.max(...pts.map((p) => p[k])),
+    ]);
+  };
+  const tops = mesh.contacts.map((id) => graph.byId.get(id)),
+    edges = bounds(tops);
+  const ceiling = Math.min(
+    ...tops.map((p) => graph.levels.get(p.id).z + p.height),
+  );
+  const slopes = [
+    [0, 0],
+    [0, 0],
+  ];
+  for (const id of lowerIds) {
+    const p = graph.byId.get(id),
+      drop = ceiling - graph.levels.get(id).z - p.height;
+    if (drop <= 0.001) continue;
+    const rim = bounds([p]);
+    for (const k of [0, 1]) {
+      slopes[k][0] = Math.min(slopes[k][0], (rim[k][0] - edges[k][0]) / drop);
+      slopes[k][1] = Math.max(slopes[k][1], (rim[k][1] - edges[k][1]) / drop);
+    }
+  }
+  if (slopes.every((pair) => !pair[0] && !pair[1])) return;
+  for (const point of mesh.points) {
+    if (point[2] >= ceiling) continue;
+    const pos = local(point[0], point[1]);
+    for (const k of [0, 1]) {
+      const [lo, hi] = edges[k],
+        t = Math.max(0, Math.min(1, (pos[k] - lo) / (hi - lo || 1)));
+      pos[k] +=
+        (ceiling - point[2]) * ((1 - t) * slopes[k][0] + t * slopes[k][1]);
+    }
+    const [x, y] = rotate(...pos, cloth.angle);
+    point[0] = cloth.x + x;
+    point[1] = cloth.y + y;
+  }
+  Object.assign(mesh, extent(mesh.points));
+}
 export function clothSurface(cloth, graph) {
   graph.cloths ??= new Map();
   if (graph.cloths.has(cloth.id)) return graph.cloths.get(cloth.id);
@@ -766,16 +884,38 @@ function resolveCloth(cloth, graph, contactsOnly) {
     const span = supportSpan(cloth, item, z, id);
     if (span) spans.push(span);
   }
-  const supports = [];
+  const supports = [],
+    selectedRows =
+      cloth.supportRows &&
+      new Set(
+        cloth.supportRows.map((id) => stackRoot(graph, id)?.id).filter(Boolean),
+      );
   if (cloth.on)
     for (const id of graph.curtainTops) {
       const part = graph.byId.get(id);
+      if (selectedRows && !selectedRows.has(stackRoot(graph, id).id)) continue;
+      if (
+        !selectedRows &&
+        anchor?.type === "desk" &&
+        part.type === "chair" &&
+        graph.levels.get(id).z + part.height < anchoredHeight - 0.05
+      )
+        continue;
       if (
         Math.hypot(part.x - cloth.x, part.y - cloth.y) <=
         reach + Math.hypot(part.width, part.depth) / 2
       )
         supports.push(part);
     }
+  const tiers = new Map();
+  for (const support of supports) {
+    let p = support;
+    while (p.on) {
+      p = graph.byId.get(p.on);
+      if (tiers.has(p.id)) break;
+      tiers.set(p.id, p);
+    }
+  }
   const signature = contactsOnly
     ? null
     : JSON.stringify([
@@ -786,7 +926,8 @@ function resolveCloth(cloth, graph, contactsOnly) {
         cloth.width,
         cloth.depth,
         anchoredHeight,
-        ...supports.map((p) => [
+        Boolean(selectedRows),
+        ...[...supports, ...tiers.values()].map((p) => [
           p.id,
           p.type,
           p.x,
@@ -844,11 +985,17 @@ function resolveCloth(cloth, graph, contactsOnly) {
     );
   if (contactsOnly && (single || !spans.length))
     return { contacts: single ? [base.id] : [] };
-  let result = single
-    ? overTable(cloth, base, highest.top, spans)
-    : spans.length
-      ? fabricGeometry(cloth, spans, contactsOnly)
-      : floorSheet(cloth);
+  const row =
+    selectedRows?.size > 1 &&
+    spans.length &&
+    spans.every((s) => graph.byId.get(s.id).type !== "chair");
+  let result = row
+    ? rowCurtain(cloth, spans, contactsOnly)
+    : single
+      ? overTable(cloth, base, highest.top, spans)
+      : spans.length
+        ? fabricGeometry(cloth, spans, contactsOnly)
+        : floorSheet(cloth);
   // If the ends of a short sheet cannot reach either side of a large gap,
   // let it hang from its actual mounting point instead of suspending it.
   if (spans.length && !result.contacts.length) {
@@ -864,14 +1011,23 @@ function resolveCloth(cloth, graph, contactsOnly) {
   }
   if (contactsOnly) return result;
   // Keep the renderer, picking and interference checks on the same surface.
-  const solids = single
-    ? []
-    : result.beneath.flatMap((id) => {
-        const part = graph.byId.get(id);
-        return body(part, graph.levels.get(id).z).boxes.filter((b) =>
-          nearby(result, b),
-        );
-      });
+  const lowerIds = new Set();
+  for (const id of result.beneath) {
+    let p = graph.byId.get(id);
+    while (p?.on) {
+      p = graph.byId.get(p.on);
+      lowerIds.add(p.id);
+    }
+  }
+  avoidLowerTiers(result, cloth, graph, lowerIds);
+  const solids = [
+    ...new Set([...(single ? [] : result.beneath), ...lowerIds]),
+  ].flatMap((id) => {
+    const part = graph.byId.get(id);
+    return body(part, graph.levels.get(id).z).boxes.filter((b) =>
+      nearby(result, b),
+    );
+  });
   if (solids.length) {
     const triangles = [];
     for (const indices of result.faces) {
@@ -898,7 +1054,7 @@ function resolveCloth(cloth, graph, contactsOnly) {
   return result;
 }
 // Orient the length along the selected supports and size a single sheet so
-// both outer ends can hang to the floor. All dimensions stay editable.
+// the long sides of the row can hang to the floor. All dimensions stay editable.
 export function curtainAcross(graph, roots) {
   const tops = [];
   for (const id of roots) {
@@ -945,10 +1101,17 @@ export function curtainAcross(graph, roots) {
   const base = anchors.reduce((a, b) =>
     Math.hypot(a.x - x, a.y - y) <= Math.hypot(b.x - x, b.y - y) ? a : b,
   );
-  const width = Math.max(0.05, Math.ceil((hiX - loX - 1e-8) * 100) / 100);
+  const tallest = Math.max(
+    ...tops.map((i) => graph.levels.get(i.id).z + i.height),
+  );
+  const width = Math.max(
+    0.05,
+    Math.ceil((hiX - loX + 2 * tallest - 1e-8) * 100) / 100,
+  );
   if (width > 20 || hiY - loY > 20.000001) return null;
   const cloth = makeItem("curtain", x, y, {
     on: base.id,
+    supportRows: [...new Set(tops.map((i) => stackRoot(graph, i.id).id))],
     width,
     depth: 20,
     angle,
@@ -961,17 +1124,17 @@ export function curtainAcross(graph, roots) {
   const rim = upperRims(spans, 20);
   const midY = Math.max(rim[0][0], Math.min(rim.at(-1)[0], 0)),
     mid = [midY, rimHeight(rim, midY)];
-  function toFloor(side) {
+  function alongTops(side) {
     let previous = mid,
       needed = 0;
     for (const p of side) {
       needed += Math.hypot(p[0] - previous[0], p[1] - previous[1]);
       previous = p;
     }
-    return needed + previous[1] * 1.012;
+    return needed;
   }
-  const left = toFloor(rim.filter((p) => p[0] < midY).reverse()) - midY;
-  const right = toFloor(rim.filter((p) => p[0] > midY)) + midY;
+  const left = alongTops(rim.filter((p) => p[0] < midY).reverse()) - midY;
+  const right = alongTops(rim.filter((p) => p[0] > midY)) + midY;
   cloth.depth = Math.min(
     20,
     Math.ceil((2 * Math.max(left, right) + 0.01) * 100) / 100,
@@ -1308,6 +1471,11 @@ export function validateProject(raw) {
     items.push(item);
     if (!old) {
       if (i.on !== undefined) item.on = str(i.on, 80);
+      if (type === "curtain" && i.supportRows !== undefined) {
+        if (!Array.isArray(i.supportRows) || i.supportRows.length > MAX_ITEMS)
+          fail();
+        item.supportRows = [...new Set(i.supportRows.map((id) => str(id, 80)))];
+      }
       return;
     }
     const count = num(i.count, 1, isFurniture(type) ? MAX_LEVELS : 1, true);

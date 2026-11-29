@@ -17,6 +17,8 @@ import {
   supportPoint,
   seatOn,
   stacksAt,
+  stackRoot,
+  remapCurtainRows,
   selectedStacks,
   stackMotion,
   keepSharedCloths,
@@ -30,14 +32,14 @@ import {
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=7";
-import { interferences } from "./interference.js?v=7";
-import { drawScene, drawThumb } from "./drawing.js?v=7";
-import { installGestures } from "./gestures.js?v=7";
+} from "./model.js?v=8";
+import { interferences } from "./interference.js?v=8";
+import { drawScene, drawThumb } from "./drawing.js?v=8";
+import { installGestures } from "./gestures.js?v=8";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
-  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=7#' +
+  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=8#' +
   name +
   '"></use></svg>';
 for (const el of document.querySelectorAll("[data-icon]"))
@@ -526,6 +528,11 @@ function inspector(i) {
           : escape(itemName(mounted))) +
         "</p>"
       : "") +
+    (i.type === "curtain" && mounted
+      ? '<button class="new-part" data-action="refit-curtain">' +
+        icon("rotate-cw") +
+        "机の列に掛け直す</button>"
+      : "") +
     (graph.curtainTops.has(i.id) && graph.levels.get(i.id).depth < MAX_LEVELS
       ? '<button class="new-part" data-action="drape">' +
         icon("plus") +
@@ -603,6 +610,7 @@ function locate(type, template) {
     template ? { ...structuredClone(template), id: crypto.randomUUID() } : {},
   );
   delete base.on;
+  delete base.supportRows;
   const spanX = Math.min(room.width / 2, base.width / 2),
     spanY = Math.min(room.depth / 2, base.depth / 2);
   const bounds = (i) => {
@@ -668,6 +676,7 @@ function add(type, template, newPart = null) {
           x: round(orig.x + i.x - template.x),
           y: round(orig.y + i.y - template.y),
         };
+        remapCurtainRows(copy, ids);
         ids.set(orig.id, copy.id);
         project.items.push(copy);
       }
@@ -804,6 +813,31 @@ $("side-content").addEventListener("click", (e) => {
   if (!b) return;
   if (b.dataset.add === "longDesk") add("desk", longDesk);
   else if (b.dataset.add) add(b.dataset.add);
+  if (b.dataset.action === "refit-curtain") {
+    const cloth = getSelected();
+    if (cloth?.on && cloth.type === "curtain") {
+      const graph = supportGraph(project.items);
+      const ids = cloth.supportRows ?? [
+        ...new Set(
+          [cloth.on, ...clothSurface(cloth, graph).contacts].map(
+            (id) => stackRoot(graph, id).id,
+          ),
+        ),
+      ];
+      const fitted = curtainAcross(graph, ids);
+      if (fitted) {
+        update(() =>
+          Object.assign(cloth, {
+            ...fitted,
+            id: cloth.id,
+            anchors: cloth.anchors,
+          }),
+        );
+        drawer(false);
+        tell("暗幕の寸法を机の列と床までの高さに合わせました");
+      } else tell("この列に合う暗幕の寸法を設定できません");
+    }
+  }
   if (b.dataset.action === "drape") {
     const base = getSelected();
     if (
@@ -813,6 +847,7 @@ $("side-content").addEventListener("click", (e) => {
     ) {
       const cloth = makeItem("curtain", base.x, base.y, {
         on: base.id,
+        supportRows: [stackRoot(supportGraph(project.items), base.id).id],
         angle: base.angle,
       });
       update(() => {

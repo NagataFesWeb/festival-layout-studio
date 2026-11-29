@@ -14,7 +14,7 @@ import {
   MAX_LEVELS,
   MAX_INK_POINTS,
   round,
-} from "./model.js?v=7";
+} from "./model.js?v=8";
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -267,6 +267,7 @@ export function installGestures(ui) {
         const [px, py] = geometry.world(...pt, level);
         const probe = {
           ...item,
+          supportRows: undefined,
           x: snap(px),
           y: snap(py),
           on: g.supports.find(
@@ -312,6 +313,11 @@ export function installGestures(ui) {
         y = pos.y;
         angle = pos.angle;
       }
+      if (
+        item.supportRows &&
+        !item.supportRows.includes(stackRoot(geometry.graph, target.id).id)
+      )
+        delete item.supportRows;
       item.on = target.id;
       ui.label(
         item.type === "curtain"
@@ -320,6 +326,7 @@ export function installGestures(ui) {
       );
     } else {
       delete item.on;
+      delete item.supportRows;
       ui.label("");
     }
     g.target = target?.id;
