@@ -122,6 +122,21 @@ test("a row curtain covers both sides of staggered stacks and does not attach to
     "a real collision with a chair is still reported",
   );
 });
+test("a ninety-degree curtain reaches the desks around the corner and survives JSON restore", () => {
+  for (const sign of [-1, 1]) {
+    const desks = [[4,2],[4,3],[4-sign,3]].map(([x,y])=>makeItem("desk",x,y));
+    const sheet=makeItem("curtain",4,3,{on:desks[1].id,supportRows:desks.map(d=>d.id),width:2,depth:2.6,bendAngle:90*sign,bendAt:50});
+    const p=makeProject(false);
+    p.items=[...desks,sheet];
+    const restored=validateProject(JSON.parse(JSON.stringify(p)));
+    assert.deepEqual(restored,p);
+    const g=supportGraph(restored.items),mesh=clothSurface(restored.items.at(-1),g);
+    assert.deepEqual(new Set(mesh.contacts),new Set(sheet.supportRows));
+    assert.equal(interferences(g).pairs,0);
+    sheet.bendAt=30;
+    assert.notDeepEqual(clothSurface(sheet,supportGraph(p.items)).points,mesh.points);
+  }
+});
 test("a collision reports both partners and clears after moving one object or restoring a layout", () => {
   const a = makeItem("locker", 2, 2),
     b = makeItem("person", 2, 2),

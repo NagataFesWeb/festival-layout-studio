@@ -1,4 +1,4 @@
-import { body, extent, nearby, wrapOnBox } from "./shape.js?v=9";
+import { body, extent, nearby, wrapOnBox } from "./shape.js?v=10";
 
 export const KEY = "fesplan.project.v3";
 export const OLD_KEYS = ["fesplan.project.v2", "fesplan.project.v1"];
@@ -859,6 +859,83 @@ export function clothSurface(cloth, graph) {
 export function clothDropContacts(cloth, graph) {
   return resolveCloth(cloth, graph, true).contacts;
 }
+// Work in the straightened strip to reuse the tabletop and hanging-edge
+// calculations, then join both arms along one shared crease.
+function curtainCorner(cloth) {
+  const half = cloth.depth / 2,
+    pivot = cloth.depth * ((cloth.bendAt ?? 50) / 100) - half;
+  const angle = cloth.bendAngle,
+    tangent = Math.tan((angle * Math.PI) / 360);
+  const local = (x, y) => rotate(x - cloth.x, y - cloth.y, -cloth.angle);
+  const world = (u, v) => {
+    const [x, y] = rotate(u, v, cloth.angle);
+    return [cloth.x + x, cloth.y + y];
+  };
+  function unfold(part) {
+    const [x, y] = local(part.x, part.y),
+      [u, v] = rotate(x, y - pivot, -angle);
+    const dist1 = Math.hypot(x, y - Math.max(-half, Math.min(pivot, y)));
+    const dist2 = Math.hypot(u, v - Math.max(0, Math.min(half - pivot, v)));
+    if (dist2 >= dist1) return part;
+    const [px, py] = world(u, pivot + v);
+    return { ...part, x: px, y: py, angle: part.angle - angle };
+  }
+  function fold(mesh) {
+    const points = [],
+      faces = [];
+    const source = mesh.points.map(([x, y, z]) => [...local(x, y), z]);
+    function vertex([x, y, z]) {
+      const second = y > pivot;
+      const arm = second ? half - pivot : half + pivot;
+      const weight = Math.max(0, 1 - Math.abs(y - pivot) / arm);
+      const joint = Math.max(
+        -0.9 * Math.min(half - pivot, half + pivot),
+        Math.min(0.9 * Math.min(half - pivot, half + pivot), x * tangent),
+      );
+      const [u, v] = second ? rotate(x, y - pivot, angle) : [x, y - pivot];
+      const [jx, jy] = second ? rotate(x, 0, angle) : [x, 0];
+      return [
+        ...world(u + weight * (x - jx), pivot + v + weight * (joint - jy)),
+        z,
+      ];
+    }
+    function emit(poly) {
+      if (poly.length < 3) return;
+      const start = points.length;
+      for (const p of poly) points.push(vertex(p));
+      for (let k = 2; k < poly.length; k++)
+        faces.push([start, start + k - 1, start + k]);
+    }
+    for (const face of mesh.faces) {
+      const tri = face.map((i) => source[i]);
+      if (tri.every((p) => p[1] <= pivot) || tri.every((p) => p[1] >= pivot)) {
+        emit(tri);
+        continue;
+      }
+      for (const sign of [-1, 1]) {
+        const poly = [];
+        for (let i = 0; i < 3; i++) {
+          const a = tri.at(i - 1),
+            b = tri[i],
+            da = a[1] - pivot,
+            db = b[1] - pivot;
+          if (da * db < 0) {
+            const t = da / (da - db);
+            poly.push([
+              a[0] + t * (b[0] - a[0]),
+              pivot,
+              a[2] + t * (b[2] - a[2]),
+            ]);
+          }
+          if (sign * db >= 0) poly.push(b);
+        }
+        emit(poly);
+      }
+    }
+    Object.assign(mesh, { points, faces }, extent(points));
+  }
+  return { unfold, fold };
+}
 function resolveCloth(cloth, graph, contactsOnly) {
   const spans = [],
     reach = Math.hypot(cloth.width, cloth.depth) / 2;
@@ -890,7 +967,8 @@ function resolveCloth(cloth, graph, contactsOnly) {
         continue;
       if (
         Math.hypot(part.x - cloth.x, part.y - cloth.y) <=
-        reach + Math.hypot(part.width, part.depth) / 2
+        (cloth.bendAngle ? reach + cloth.depth : reach) +
+          Math.hypot(part.width, part.depth) / 2
       )
         supports.push(part);
     }
@@ -907,6 +985,8 @@ function resolveCloth(cloth, graph, contactsOnly) {
     ? null
     : JSON.stringify([
         cloth.on,
+        cloth.bendAngle,
+        cloth.bendAt,
         cloth.x,
         cloth.y,
         cloth.angle,
@@ -930,7 +1010,16 @@ function resolveCloth(cloth, graph, contactsOnly) {
   if (saved?.signature === signature) {
     return saved.mesh;
   }
-  for (const part of supports) {
+  const physicalGraph = graph;
+  const corner = cloth.bendAngle ? curtainCorner(cloth) : null;
+  if (corner && supports.length) {
+    const byId = new Map(graph.byId);
+    for (const part of [...supports, ...tiers.values()])
+      byId.set(part.id, corner.unfold(part));
+    graph = { ...graph, byId };
+  }
+  for (const support of supports) {
+    const part = graph.byId.get(support.id);
     const bottom = graph.levels.get(part.id).z;
     if (part.type === "chair") {
       // Across the two back posts the fabric climbs from the seat to the
@@ -1009,10 +1098,11 @@ function resolveCloth(cloth, graph, contactsOnly) {
     }
   }
   avoidLowerTiers(result, cloth, graph, lowerIds);
+  if (corner) corner.fold(result);
   const solids = [
-    ...new Set([...(single ? [] : result.beneath), ...lowerIds]),
+    ...new Set([...(single && !corner ? [] : result.beneath), ...lowerIds]),
   ].flatMap((id) => {
-    const part = graph.byId.get(id);
+    const part = physicalGraph.byId.get(id);
     return body(part, graph.levels.get(id).z).boxes.filter((b) =>
       nearby(result, b),
     );
@@ -1280,7 +1370,7 @@ function coveredByZones(points, zones) {
   return true;
 }
 export function placementIssue(project, item, graph) {
-  if (item.type === "curtain" && item.on) {
+  if (item.type === "curtain" && (item.on || item.bendAngle)) {
     const mesh = clothSurface(item, graph ?? supportGraph(project.items));
     if (
       mesh.min[0] < -1e-5 ||
@@ -1460,6 +1550,10 @@ export function validateProject(raw) {
     items.push(item);
     if (!old) {
       if (i.on !== undefined) item.on = str(i.on, 80);
+      if (type === "curtain" && i.bendAngle !== undefined)
+        item.bendAngle = num(i.bendAngle, -90, 90);
+      if (type === "curtain" && i.bendAt !== undefined)
+        item.bendAt = num(i.bendAt, 10, 90);
       if (type === "curtain" && i.supportRows !== undefined) {
         if (!Array.isArray(i.supportRows) || i.supportRows.length > MAX_ITEMS)
           fail();

@@ -32,14 +32,14 @@ import {
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=9";
-import { interferences } from "./interference.js?v=9";
-import { drawScene, drawThumb } from "./drawing.js?v=9";
-import { installGestures } from "./gestures.js?v=9";
+} from "./model.js?v=10";
+import { interferences } from "./interference.js?v=10";
+import { drawScene, drawThumb } from "./drawing.js?v=10";
+import { installGestures } from "./gestures.js?v=10";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
-  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=9#' +
+  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=10#' +
   name +
   '"></use></svg>';
 for (const el of document.querySelectorAll("[data-icon]"))
@@ -517,6 +517,12 @@ function inspector(i) {
       ? ""
       : f(i.type === "person" ? "身長 (m)" : "高さ (m)", "height", 0.05, 10)) +
     "</div></fieldset>" +
+    (i.type === "curtain"
+      ? '<fieldset><legend>折り曲げ</legend><div class="fields">' +
+        numberField("曲げ角度 (°)", "bendAngle", i.bendAngle ?? 0, -90, 90) +
+        numberField("折り位置 (%)", "bendAt", i.bendAt ?? 50, 10, 90) +
+        '</div><div class="row-actions"><button class="mini-action" data-bend="-90">左90°</button><button class="mini-action" data-bend="0">直線</button><button class="mini-action" data-bend="90">右90°</button></div></fieldset>'
+      : "") +
     (mounted
       ? '<p class="section-note">' +
         (i.type === "curtain" ? "掛け先" : "載せ先") +
@@ -813,6 +819,10 @@ $("side-content").addEventListener("click", (e) => {
   if (!b) return;
   if (b.dataset.add === "longDesk") add("desk", longDesk);
   else if (b.dataset.add) add(b.dataset.add);
+  if (b.dataset.bend !== undefined && getSelected()?.type === "curtain")
+    update(() => {
+      getSelected().bendAngle = Number(b.dataset.bend);
+    });
   if (b.dataset.action === "refit-curtain") {
     const cloth = getSelected();
     if (cloth?.on && cloth.type === "curtain") {
