@@ -5,9 +5,9 @@ import {
   supportGraph,
   stackRoot,
   clothSurface,
-} from "./model.js?v=8";
-import { clothFaces } from "./shape.js?v=8";
-import { interferences } from "./interference.js?v=8";
+} from "./model.js?v=9";
+import { clothFaces } from "./shape.js?v=9";
+import { interferences } from "./interference.js?v=9";
 
 const rad = (n) => (n * Math.PI) / 180;
 const TAU = Math.PI * 2;

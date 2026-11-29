@@ -238,7 +238,10 @@ test("one sheet bridges three independent stacks across gaps, in either list ord
     ])
       assert.ok(Math.abs(rimHeight(profile, y) - h) < 1e-6);
     for (const gap of [-0.6, 0.6])
-      assert.ok(rimHeight(profile, gap) < 1.4, "the unsupported span sags");
+      assert.ok(
+        Math.abs(rimHeight(profile, gap) - 1.425) < 1e-6,
+        "straight from one tabletop edge to the next",
+      );
   }
 });
 test("only the upper desk of each of sixteen three-desk stacks can carry the hallway curtains", () => {
@@ -274,6 +277,17 @@ test("only the upper desk of each of sixteen three-desk stacks can carry the hal
     assert.equal(mesh.contacts.length, 8);
     assert.ok(mesh.beneath.every((id) => topIds.has(id)));
     assert.equal(g.levels.get(sheet.id).z, 2.16);
+    for (let col = 0; col < 7; col++) {
+      const gapX = 1 + (col + 0.5) * 0.84;
+      const t = sheet.x - gapX;
+      // Longitude is signed by the sheet rotation. Check both directions.
+      for (const y of [t, -t])
+        assert.ok(Math.abs(rimHeight(mesh.profile, y) - 2.16) < 1e-6);
+    }
+    for (const [x, y, z] of mesh.points) {
+      if (x > 0.66 && x < 7.22 && Math.abs(y - sheet.y) < 0.249)
+        assert.ok(z >= 2.16 - 1e-6);
+    }
   }
 });
 test("a rotated corner under the width of a sheet supports it, while distant furniture does not", () => {

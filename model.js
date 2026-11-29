@@ -1,4 +1,4 @@
-import { body, extent, nearby, wrapOnBox } from "./shape.js?v=8";
+import { body, extent, nearby, wrapOnBox } from "./shape.js?v=9";
 
 export const KEY = "fesplan.project.v3";
 export const OLD_KEYS = ["fesplan.project.v2", "fesplan.project.v1"];
@@ -292,7 +292,7 @@ function supportSpan(cloth, item, top, id) {
   return hi - lo > 1e-6 ? { lo, hi, poly, top, id } : null;
 }
 
-function upperRims(spans, length) {
+function upperRims(spans) {
   if (!spans.length) return [];
   // Sweep the tabletop edges. The highest active surface owns each interval.
   const sorted = [...spans].sort((a, b) => a.lo - b.lo);
@@ -336,7 +336,6 @@ function upperRims(spans, length) {
   }
   if (!bands.length) return [];
   const rim = [];
-  const spare = Math.max(0, length - (bands.at(-1).hi - bands[0].lo));
   for (const [i, b] of bands.entries()) {
     const previous = bands[i - 1],
       following = bands[i + 1];
@@ -348,19 +347,7 @@ function upperRims(spans, length) {
       b.lo + transition(previous, previous ? b.lo - previous.hi : Infinity);
     const hi =
       b.hi - transition(following, following ? following.lo - b.hi : Infinity);
-    if (previous && b.lo - previous.hi > 0.002) {
-      const gap = b.lo - previous.hi;
-      const sag = Math.min(0.24 * gap, Math.sqrt(spare * gap) * 0.35);
-      for (const t of [0.25, 0.5, 0.75]) {
-        rim.push([
-          previous.hi + gap * t,
-          Math.max(
-            0,
-            previous.z + (b.z - previous.z) * t - 4 * sag * t * (1 - t),
-          ),
-        ]);
-      }
-    }
+    // Join successive rims directly. Only the two outer ends fold down.
     if (!rim.length || lo > rim.at(-1)[0] + 1e-9) rim.push([lo, b.z]);
     rim.push([hi, b.z]);
   }
@@ -388,7 +375,7 @@ function drapeSection(cloth, spans) {
       [-half, 0],
       [half, 0],
     ];
-  const hull = upperRims(spans, cloth.depth);
+  const hull = upperRims(spans);
   const midY = Math.max(hull[0][0], Math.min(hull.at(-1)[0], 0));
   const right = hull.findIndex((p) => p[0] >= midY),
     b = hull[right],
@@ -486,7 +473,7 @@ function cutAcross(span, y) {
 
 function fabricGeometry(cloth, spans, contactsOnly = false) {
   const profile = drapeSection(cloth, spans);
-  const rim = upperRims(spans, cloth.depth);
+  const rim = upperRims(spans);
   const underneath = spans.filter(
     (s) => s.lo < profile.at(-1)[0] + 1e-8 && s.hi > profile[0][0] - 1e-8,
   );
@@ -986,8 +973,10 @@ function resolveCloth(cloth, graph, contactsOnly) {
   if (contactsOnly && (single || !spans.length))
     return { contacts: single ? [base.id] : [] };
   const row =
-    selectedRows?.size > 1 &&
-    spans.length &&
+    !single &&
+    spans.length > 1 &&
+    (selectedRows?.size > 1 ||
+      spans.every((s) => Math.abs(s.top - highest.top) < 0.001)) &&
     spans.every((s) => graph.byId.get(s.id).type !== "chair");
   let result = row
     ? rowCurtain(cloth, spans, contactsOnly)
@@ -1121,7 +1110,7 @@ export function curtainAcross(graph, roots) {
       supportSpan(cloth, i, graph.levels.get(i.id).z + i.height, i.id),
     )
     .filter(Boolean);
-  const rim = upperRims(spans, 20);
+  const rim = upperRims(spans);
   const midY = Math.max(rim[0][0], Math.min(rim.at(-1)[0], 0)),
     mid = [midY, rimHeight(rim, midY)];
   function alongTops(side) {

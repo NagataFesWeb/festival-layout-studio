@@ -32,14 +32,14 @@ import {
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=8";
-import { interferences } from "./interference.js?v=8";
-import { drawScene, drawThumb } from "./drawing.js?v=8";
-import { installGestures } from "./gestures.js?v=8";
+} from "./model.js?v=9";
+import { interferences } from "./interference.js?v=9";
+import { drawScene, drawThumb } from "./drawing.js?v=9";
+import { installGestures } from "./gestures.js?v=9";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
-  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=8#' +
+  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=9#' +
   name +
   '"></use></svg>';
 for (const el of document.querySelectorAll("[data-icon]"))
