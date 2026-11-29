@@ -3,10 +3,11 @@ import {
   defaults,
   placementIssue,
   supportGraph,
+  stackRoot,
   clothSurface,
-} from "./model.js?v=6";
-import { clothFaces } from "./shape.js?v=6";
-import { interferences } from "./interference.js?v=6";
+} from "./model.js?v=7";
+import { clothFaces } from "./shape.js?v=7";
+import { interferences } from "./interference.js?v=7";
 
 const rad = (n) => (n * Math.PI) / 180;
 const TAU = Math.PI * 2;
@@ -146,6 +147,16 @@ function objectDraw(ctx, item, cam, proj, scale) {
     [1, 1],
   ].sort((u, v) => (u[0] - v[0]) * dx * w + (u[1] - v[1]) * dy * d);
   function desk(z) {
+    if (scale * Math.max(w, d) < 42) {
+      if (!cam.plan)
+        for (const [i, j] of feet) {
+          const x = i * w * 0.415,
+            y = j * d * 0.39;
+          beam([x, y, z], [x, y, z + h * 0.94], palette.metal[1], 0.035);
+        }
+      box(0, 0, z + h * 0.94, w, d, h * 0.06, palette.wood);
+      return;
+    }
     if (!cam.plan) {
       for (const [i, j] of feet) {
         box(
@@ -710,12 +721,15 @@ export function drawScene(canvas, project, selected, options = {}) {
   }
   for (const item of ordered) {
     if (item.type !== "curtain" || !item.on) continue;
-    const indices = clothSurface(item, graph).beneath.map((id) =>
-      positions.get(id),
-    );
+    const supports = clothSurface(item, graph).beneath;
+    const indices = supports.map((id) => positions.get(id));
     if (!indices.length) continue;
     scheduled.add(item.id);
-    schedule(early, Math.min(...indices), item);
+    schedule(
+      early,
+      Math.min(...supports.map((id) => positions.get(stackRoot(graph, id).id))),
+      item,
+    );
     schedule(late, Math.max(...indices), item);
   }
   if (!plan)

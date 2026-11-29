@@ -1,4 +1,4 @@
-import { body, extent, nearby, wrapOnBox } from "./shape.js?v=6";
+import { body, extent, nearby, wrapOnBox } from "./shape.js?v=7";
 
 export const KEY = "fesplan.project.v3";
 export const OLD_KEYS = ["fesplan.project.v2", "fesplan.project.v1"];
@@ -79,7 +79,44 @@ export function supportGraph(items) {
   }
   roots.forEach((i) => visit(i, 0, 1));
   if (levels.size !== items.length) throw new Error("載せ先が循環しています");
-  return { byId, children, levels, roots };
+  const curtainTops = new Set(
+    items
+      .filter(
+        (i) =>
+          isSupport(i.type) &&
+          !(children.get(i.id) ?? []).some((child) => isSupport(child.type)),
+      )
+      .map((i) => i.id),
+  );
+  return { byId, children, levels, roots, curtainTops };
+}
+export function repairCurtainAnchors(graph) {
+  for (const cloth of graph.byId.values()) {
+    if (
+      cloth.type !== "curtain" ||
+      !cloth.on ||
+      graph.curtainTops.has(cloth.on)
+    )
+      continue;
+    const candidates = assembly(graph, graph.byId.get(cloth.on))
+      .map((p) => p.item)
+      .filter(
+        (i) =>
+          graph.curtainTops.has(i.id) &&
+          graph.levels.get(i.id).depth < MAX_LEVELS &&
+          supportSpan(cloth, i, 0, i.id),
+      )
+      .sort(
+        (a, b) =>
+          graph.levels.get(b.id).z +
+            b.height -
+            (graph.levels.get(a.id).z + a.height) ||
+          Math.hypot(a.x - cloth.x, a.y - cloth.y) -
+            Math.hypot(b.x - cloth.x, b.y - cloth.y),
+      );
+    if (candidates.length) cloth.on = candidates[0].id;
+    else delete cloth.on;
+  }
 }
 export function assembly(graph, root) {
   const poses = [];
@@ -731,11 +768,11 @@ function resolveCloth(cloth, graph, contactsOnly) {
   }
   const supports = [];
   if (cloth.on)
-    for (const part of graph.byId.values()) {
+    for (const id of graph.curtainTops) {
+      const part = graph.byId.get(id);
       if (
-        isSupport(part.type) &&
         Math.hypot(part.x - cloth.x, part.y - cloth.y) <=
-          reach + Math.hypot(part.width, part.depth) / 2
+        reach + Math.hypot(part.width, part.depth) / 2
       )
         supports.push(part);
     }
@@ -869,7 +906,7 @@ export function curtainAcross(graph, roots) {
     if (!root || !isSupport(root.type)) continue;
     const units = assembly(graph, root)
       .map((p) => p.item)
-      .filter((i) => isSupport(i.type));
+      .filter((i) => graph.curtainTops.has(i.id));
     const height = (i) => graph.levels.get(i.id).z + i.height;
     const top = Math.max(...units.map(height));
     tops.push(...units.filter((i) => height(i) >= top - 0.001));
@@ -1304,7 +1341,7 @@ export function validateProject(raw) {
       parent = child;
     }
   });
-  supportGraph(items);
+  repairCurtainAnchors(supportGraph(items));
   let pointCount = 0;
   const memos = memosRaw.map((s) => {
     if (

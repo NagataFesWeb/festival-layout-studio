@@ -222,7 +222,7 @@ test("one sheet bridges three independent stacks across gaps, in either list ord
     const graph = supportGraph(items),
       { profile, contacts, beneath } = clothSurface(sheet, graph);
     assert.deepEqual(new Set(contacts), new Set(tops.map((i) => i.id)));
-    assert.equal(beneath.length, 6);
+    assert.deepEqual(new Set(beneath), new Set(tops.map((i) => i.id)));
     const length = profile
       .slice(1)
       .reduce(
@@ -239,6 +239,41 @@ test("one sheet bridges three independent stacks across gaps, in either list ord
       assert.ok(Math.abs(rimHeight(profile, y) - h) < 1e-6);
     for (const gap of [-0.6, 0.6])
       assert.ok(rimHeight(profile, gap) < 1.4, "the unsupported span sags");
+  }
+});
+test("only the upper desk of each of sixteen three-desk stacks can carry the hallway curtains", () => {
+  const p = makeProject(false),
+    topIds = new Set();
+  for (let row = 0; row < 2; row++) {
+    const roots = [];
+    for (let col = 0; col < 8; col++) {
+      let parent;
+      for (let level = 0; level < 3; level++) {
+        const desk = makeItem(
+          "desk",
+          1 + col * 0.84,
+          2 + row * 2,
+          parent ? { on: parent.id } : {},
+        );
+        p.items.push(desk);
+        if (!level) roots.push(desk.id);
+        parent = desk;
+      }
+      topIds.add(parent.id);
+    }
+    const sheet = curtainAcross(supportGraph(p.items), roots);
+    p.items.push(sheet);
+    sheet.on = roots[0]; // Previously saved attachment to the bottom desk.
+  }
+  const restored = validateProject(p),
+    g = supportGraph(restored.items);
+  assert.deepEqual(g.curtainTops, topIds);
+  for (const sheet of restored.items.filter((i) => i.type === "curtain")) {
+    assert.ok(topIds.has(sheet.on));
+    const mesh = clothSurface(sheet, g);
+    assert.equal(mesh.contacts.length, 8);
+    assert.ok(mesh.beneath.every((id) => topIds.has(id)));
+    assert.equal(g.levels.get(sheet.id).z, 2.16);
   }
 });
 test("a rotated corner under the width of a sheet supports it, while distant furniture does not", () => {

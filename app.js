@@ -11,6 +11,7 @@ import {
   corners,
   placementIssue,
   supportGraph,
+  repairCurtainAnchors,
   assembly,
   setPose,
   supportPoint,
@@ -29,14 +30,14 @@ import {
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=6";
-import { interferences } from "./interference.js?v=6";
-import { drawScene, drawThumb } from "./drawing.js?v=6";
-import { installGestures } from "./gestures.js?v=6";
+} from "./model.js?v=7";
+import { interferences } from "./interference.js?v=7";
+import { drawScene, drawThumb } from "./drawing.js?v=7";
+import { installGestures } from "./gestures.js?v=7";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
-  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=6#' +
+  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=7#' +
   name +
   '"></use></svg>';
 for (const el of document.querySelectorAll("[data-icon]"))
@@ -121,6 +122,7 @@ function snapshot() {
 }
 function remember(before) {
   if (before === snapshot()) return false;
+  repairCurtainAnchors(supportGraph(project.items));
   back.push(before);
   let chars = back.reduce((n, s) => n + s.length, 0);
   while (back.length > 1 && (back.length > 45 || chars > 8_000_000))
@@ -524,7 +526,7 @@ function inspector(i) {
           : escape(itemName(mounted))) +
         "</p>"
       : "") +
-    (isSupport(i.type) && graph.levels.get(i.id).depth < MAX_LEVELS
+    (graph.curtainTops.has(i.id) && graph.levels.get(i.id).depth < MAX_LEVELS
       ? '<button class="new-part" data-action="drape">' +
         icon("plus") +
         "暗幕を掛ける</button>"
@@ -804,7 +806,11 @@ $("side-content").addEventListener("click", (e) => {
   else if (b.dataset.add) add(b.dataset.add);
   if (b.dataset.action === "drape") {
     const base = getSelected();
-    if (base && project.items.length < MAX_ITEMS) {
+    if (
+      base &&
+      project.items.length < MAX_ITEMS &&
+      supportGraph(project.items).curtainTops.has(base.id)
+    ) {
       const cloth = makeItem("curtain", base.x, base.y, {
         on: base.id,
         angle: base.angle,
