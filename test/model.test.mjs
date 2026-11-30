@@ -16,6 +16,7 @@ import {
   curtainAcross,
   seatOn,
   stackRoot,
+  rotationRoot,
   selectedStacks,
   copyStacks,
   corners,
@@ -461,4 +462,22 @@ test("custom catalog and world-coordinate notes are preserved and validated", ()
       memos: [{ ...p.memos[0], points: [[Infinity, 0]] }],
     }),
   );
+});
+
+test("rotating an offset upper desk turns its desk stack around the base", () => {
+  const base = makeItem("desk", 2, 3, { width: 1.8 });
+  const middle = makeItem("desk", 2.45, 3, { on: base.id });
+  const top = makeItem("desk", 2.45, 3, { on: middle.id });
+  const chair = makeItem("chair", 2.45, 3, { on: top.id });
+  const adjacent = makeItem("desk", 3, 3);
+  const graph = supportGraph([base, middle, top, chair, adjacent]);
+  for (const desk of [base, middle, top])
+    assert.equal(rotationRoot(graph, desk), base);
+  assert.equal(rotationRoot(graph, chair), chair);
+  const root = rotationRoot(graph, top);
+  setPose(assembly(graph, root), root.x, root.y, 90);
+  for (const item of [middle, top, chair]) {
+    assert.deepEqual([item.x, item.y, item.angle], [2, 3.45, 90]);
+  }
+  assert.deepEqual([adjacent.x, adjacent.y, adjacent.angle], [3, 3, 0]);
 });

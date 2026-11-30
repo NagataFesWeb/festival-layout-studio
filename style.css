@@ -435,6 +435,8 @@ main {
   color: #a8b3bd;
 }
 .project-actions {
+  flex-shrink: 0;
+  white-space: nowrap;
   gap: 7px;
 }
 .drawing-area {

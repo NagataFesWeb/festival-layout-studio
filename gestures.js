@@ -8,13 +8,14 @@ import {
   stackMotion,
   keepSharedCloths,
   stackRoot,
+  rotationRoot,
   stacksAt,
   clothDropContacts,
   normalizeAngle,
   MAX_LEVELS,
   MAX_INK_POINTS,
   round,
-} from "./model.js?v=10";
+} from "./model.js?v=11";
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -32,7 +33,8 @@ function nearLine(p, a, b, radius) {
 export function installGestures(ui) {
   const { canvas, handle } = ui,
     pointers = new Map();
-  let g = null;
+  let g = null,
+    holdTimer;
   function local(e) {
     const rect = canvas.getBoundingClientRect();
     return [e.clientX - rect.left, e.clientY - rect.top];
@@ -48,6 +50,7 @@ export function installGestures(ui) {
     };
   }
   function finish() {
+    clearTimeout(holdTimer);
     g = null;
     canvas.classList.remove("dragging");
     ui.label("");
@@ -61,6 +64,7 @@ export function installGestures(ui) {
     finish();
   }
   function startPinch() {
+    clearTimeout(holdTimer);
     if (g?.before) ui.restore(g.before, g.oldSelection);
     if (g?.previousRoots) ui.group(g.previousRoots);
     const { project, selected } = ui.state(),
@@ -151,16 +155,30 @@ export function installGestures(ui) {
         );
       }
       g.worldStart = geometry.world(...pt);
+      if (item.type === "desk") {
+        holdTimer = setTimeout(() => {
+          const root = stackRoot(graph, id).id;
+          g.mode = "stackMove";
+          g.roots = [root];
+          g.longPressed = true;
+          g.poses = null;
+          g.motion = null;
+          ui.selectStack(root);
+        }, 500);
+      }
       const grab = geometry.world(...pt, graph.levels.get(id).z + item.height);
       const grip = supportPoint(item, ...grab);
       g.grip = [grip.x - item.x, grip.y - item.y];
     } else if (mode === "rotate") {
-      const item = project.items.find((i) => i.id === selected);
+      const item = rotationRoot(
+        geometry.graph,
+        geometry.graph.byId.get(selected),
+      );
       if (!item || !geometry.handle) {
         cancel();
         return;
       }
-      g.id = selected;
+      g.id = item.id;
       g.angle = item.angle;
       g.motion = stackMotion(
         geometry.graph,
@@ -306,7 +324,9 @@ export function installGestures(ui) {
           item,
           snap(candidate[0]),
           snap(candidate[1]),
-          origin.angle,
+          item.type === "desk" && target.type === "desk"
+            ? target.angle
+            : origin.angle,
           g.view.snap,
         );
         x = pos.x;
@@ -368,6 +388,7 @@ export function installGestures(ui) {
     if (e.pointerId !== g.pointer) return;
     if (!g.moved && distance(g.start, pt) < (e.pointerType === "touch" ? 5 : 3))
       return;
+    clearTimeout(holdTimer);
     const prev = g.last;
     g.last = pt;
     g.moved = true;
@@ -387,12 +408,12 @@ export function installGestures(ui) {
           g.poses = g.motion.poses;
         }
         const [x, y] = g.geometry.world(...pt);
-        const delta = (n) => (g.view.snap ? Math.round(n * 10) / 10 : n);
+        const snap = (n) => (g.view.snap ? Math.round(n * 10) / 10 : n);
         const first = g.poses[0];
         setPose(
           g.poses,
-          first.x + delta(x - g.worldStart[0]),
-          first.y + delta(y - g.worldStart[1]),
+          snap(first.x + x - g.worldStart[0]),
+          snap(first.y + y - g.worldStart[1]),
           first.angle,
         );
         ui.label(g.poses.length + "個を移動");
@@ -468,7 +489,7 @@ export function installGestures(ui) {
       }
     }
     if (g.clearOnTap && !g.moved) ui.select(null);
-    if (g.mode === "stackMove" && !g.moved) {
+    if (g.mode === "stackMove" && !g.moved && !g.longPressed) {
       const next = new Set(ui.state().roots);
       const remove = g.roots.every((id) => next.has(id));
       for (const id of g.roots) {

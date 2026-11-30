@@ -1,4 +1,4 @@
-import { body, extent, nearby, wrapOnBox } from "./shape.js?v=10";
+import { body, extent, nearby, wrapOnBox } from "./shape.js?v=11";
 
 export const KEY = "fesplan.project.v3";
 export const OLD_KEYS = ["fesplan.project.v2", "fesplan.project.v1"];
@@ -130,6 +130,11 @@ export function assembly(graph, root) {
 export function stackRoot(graph, id) {
   let item = graph.byId.get(id);
   while (item?.on) item = graph.byId.get(item.on);
+  return item;
+}
+export function rotationRoot(graph, item) {
+  while (item?.type === "desk" && graph.byId.get(item.on)?.type === "desk")
+    item = graph.byId.get(item.on);
   return item;
 }
 export function stacksAt(graph, id) {

@@ -4,10 +4,11 @@ import {
   placementIssue,
   supportGraph,
   stackRoot,
+  rotationRoot,
   clothSurface,
-} from "./model.js?v=10";
-import { clothFaces } from "./shape.js?v=10";
-import { interferences } from "./interference.js?v=10";
+} from "./model.js?v=11";
+import { clothFaces } from "./shape.js?v=11";
+import { interferences } from "./interference.js?v=11";
 
 const rad = (n) => (n * Math.PI) / 180;
 const TAU = Math.PI * 2;
@@ -882,9 +883,10 @@ export function drawScene(canvas, project, selected, options = {}) {
         item.type === "curtain"
           ? clothSurface(item, graph).max[2]
           : graph.levels.get(item.id).z + item.height,
-      center = project2(item.x, item.y, z);
+      pivot = rotationRoot(graph, item),
+      center = project2(pivot.x, pivot.y, z);
     const angle = rad(item.angle),
-      dir = project2(item.x + Math.cos(angle), item.y + Math.sin(angle), z);
+      dir = project2(pivot.x + Math.cos(angle), pivot.y + Math.sin(angle), z);
     const len = Math.hypot(dir[0] - center[0], dir[1] - center[1]);
     const dx = (dir[0] - center[0]) / len,
       dy = (dir[1] - center[1]) / len;

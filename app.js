@@ -18,6 +18,7 @@ import {
   seatOn,
   stacksAt,
   stackRoot,
+  rotationRoot,
   remapCurtainRows,
   selectedStacks,
   stackMotion,
@@ -32,14 +33,14 @@ import {
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=10";
-import { interferences } from "./interference.js?v=10";
-import { drawScene, drawThumb } from "./drawing.js?v=10";
-import { installGestures } from "./gestures.js?v=10";
+} from "./model.js?v=11";
+import { interferences } from "./interference.js?v=11";
+import { drawScene, drawThumb } from "./drawing.js?v=11";
+import { installGestures } from "./gestures.js?v=11";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
-  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=10#' +
+  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=11#' +
   name +
   '"></use></svg>';
 for (const el of document.querySelectorAll("[data-icon]"))
@@ -607,6 +608,17 @@ function select(id) {
   render();
   $("side-content").scrollTop = 0;
 }
+function planBounds(points) {
+  const xs = points.map(([x]) => x),
+    ys = points.map(([, y]) => y);
+  return [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+}
+function spaceFree([l, r, t, b], occupied) {
+  return !occupied.some(
+    ([bl, br, bt, bb]) =>
+      l < br + 0.025 && r > bl - 0.025 && t < bb + 0.025 && b > bt - 0.025,
+  );
+}
 function locate(type, template) {
   const { room } = project;
   const base = makeItem(
@@ -619,16 +631,7 @@ function locate(type, template) {
   delete base.supportRows;
   const spanX = Math.min(room.width / 2, base.width / 2),
     spanY = Math.min(room.depth / 2, base.depth / 2);
-  const bounds = (i) => {
-    const c = corners(i);
-    return [
-      Math.min(...c.map((p) => p[0])),
-      Math.max(...c.map((p) => p[0])),
-      Math.min(...c.map((p) => p[1])),
-      Math.max(...c.map((p) => p[1])),
-    ];
-  };
-  const occupied = project.items.map(bounds);
+  const occupied = project.items.map((i) => planBounds(corners(i)));
   const positions = [],
     step = Math.max(0.25, Math.max(room.width, room.depth) / 45);
   const origin = [template?.x ?? room.width / 2, template?.y ?? room.depth / 2];
@@ -647,14 +650,7 @@ function locate(type, template) {
     base.y = round(project.view.snap ? Math.round(y * 10) / 10 : y);
     if (placementIssue(project, base)) continue;
     fallback ??= [base.x, base.y];
-    const [l, r, t, d] = bounds(base);
-    if (
-      !occupied.some(
-        ([bl, br, bt, bd]) =>
-          l < br + 0.025 && r > bl - 0.025 && t < bd + 0.025 && d > bt - 0.025,
-      )
-    )
-      return base;
+    if (spaceFree(planBounds(corners(base)), occupied)) return base;
   }
   [base.x, base.y] = fallback ?? [room.width / 2, room.depth / 2];
   return base;
@@ -700,27 +696,37 @@ function copyGroup() {
   if (!poses.length) return;
   if (project.items.length + poses.length > MAX_ITEMS)
     return tell("配置数の上限に達しています");
-  const pts = poses.flatMap((p) => corners(p.item)),
-    xs = pts.map((p) => p[0]),
-    ys = pts.map((p) => p[1]);
-  const l = Math.min(...xs),
-    r = Math.max(...xs),
-    t = Math.min(...ys),
-    b = Math.max(...ys);
+  const [l, r, t, b] = planBounds(poses.flatMap((p) => corners(p.item)));
   const w = round(r - l + 0.15),
     h = round(b - t + 0.15);
-  const offset = [
-    [w, 0],
-    [-w, 0],
-    [0, h],
-    [0, -h],
-  ].find(
-    ([x, y]) =>
-      l + x >= 0 &&
-      r + x <= project.room.width &&
-      t + y >= 0 &&
-      b + y <= project.room.depth,
-  ) ?? [0.3, 0.3];
+  const occupied = project.items.map((i) => planBounds(corners(i)));
+  const candidates = [];
+  for (let ring = 1; ring <= 4; ring++) {
+    for (const [dx, dy] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+      [1, 1],
+      [-1, 1],
+      [1, -1],
+      [-1, -1],
+    ]) {
+      const x = ring * dx * w,
+        y = ring * dy * h;
+      if (
+        l + x >= 0 &&
+        r + x <= project.room.width &&
+        t + y >= 0 &&
+        b + y <= project.room.depth
+      )
+        candidates.push([x, y]);
+    }
+  }
+  const offset = candidates.find(([x, y]) =>
+    spaceFree([l + x, r + x, t + y, b + y], occupied),
+  ) ??
+    candidates[0] ?? [0.3, 0.3];
   const copies = copyStacks(poses, ...offset);
   update(() => {
     project.items.push(...copies);
@@ -781,17 +787,21 @@ function remove() {
       selected = null;
     });
 }
+function rotateSelection(graph, item, degrees) {
+  const root = rotationRoot(graph, item);
+  setPose(
+    movingParts(graph, root),
+    root.x,
+    root.y,
+    normalizeAngle(root.angle + degrees),
+  );
+  correctMounted(graph, root, false);
+}
 function rotateItem() {
   const i = getSelected();
   if (i)
     update(() => {
-      setPose(
-        movingParts(supportGraph(project.items), i),
-        i.x,
-        i.y,
-        normalizeAngle(i.angle + 90),
-      );
-      correctMounted(supportGraph(project.items), i, false);
+      rotateSelection(supportGraph(project.items), i, 90);
     });
 }
 function viewChange(values) {
@@ -907,10 +917,12 @@ $("side-content").addEventListener("change", (e) => {
   const previousSupport = i.on,
     value = round(el.valueAsNumber),
     graph = supportGraph(project.items);
-  if (["x", "y", "angle"].includes(el.name)) {
+  if (el.name === "angle") {
+    rotateSelection(graph, i, value - i.angle);
+  } else if (["x", "y"].includes(el.name)) {
     const next = { ...i, [el.name]: value };
     setPose(movingParts(graph, i), next.x, next.y, next.angle);
-    correctMounted(graph, i, el.name !== "angle");
+    correctMounted(graph, i, true);
   } else {
     if (el.name === "height" && i.type === "desk" && i.pitch === i.height)
       i.pitch = value;
@@ -973,6 +985,10 @@ interaction = installGestures({
   canvas,
   handle: $("rotate-handle"),
   state: () => ({ project, selected, roots, tool, geometry, inkColor }),
+  selectStack: (id) => {
+    roots = new Set([id]);
+    changeTool("multi");
+  },
   group: (next) => {
     roots = next;
     renderMain();
@@ -1280,7 +1296,7 @@ $("box-stat").onclick = () => {
 $("help").onclick = () =>
   modal(
     "使い方・ショートカット",
-    '<h3>スマホ・マウスの操作</h3><ul class="help-list"><li>立体図の余白をドラッグすると視点が回ります。平面図の余白や手のツールでは画面を移動します。2本指で平行移動と拡大・縮小ができます。</li><li>パーツをタップし、青い回転ハンドルをドラッグして向きを変えます。ハンドルを押すと90°回転します。</li><li>机・椅子を別の机・椅子に重ね、緑色の枠が出たら指を離します。離した位置に載るので、長い天板の左右に分けて置けます。上の物をドラッグすれば個別に取り出せます。下の家具を動かすと、その上の物も一緒に動きます。</li><li>「複数選択」で机を順にタップし、「暗幕を渡す」を押すと、選んだ天板に合わせた1枚の暗幕が掛かります。「コピー」やドラッグで選んだ積み重ねを一括操作できます。</li><li>暗幕を天板にドラッグすると、布が届く範囲の天板をまたぎ、余った部分が縁から垂れます。家具の編集欄にある「暗幕を掛ける」でも追加できます。</li><li>赤い破線は物体の干渉を示します。「干渉」を押すと相手の名前が分かります。</li><li>平面図の「メモ」で手書きできます。消しゴムは触れた線を消します。</li><li>「独自パーツを作成」で名前と箱の寸法を登録します。同じパーツはライブラリから追加できます。</li><li>画面下の「固定テープ」で机・椅子を積むごとの使用量を決めます。机3段なら上に載せた机2台分です。</li><li>会場設定で実寸と区画を入力できます。「保存」と「読み込み」でメモを含む配置を共有できます。</li></ul><h3>キーボード</h3><div class="help-keys"><kbd>V / H</kbd>選択 / 画面移動<kbd>R</kbd>選択パーツを90°回転<kbd>矢印</kbd>選択パーツを10 cm移動<kbd>Delete</kbd>選択パーツを削除<kbd>Ctrl / ⌘ + Z</kbd>元に戻す<kbd>ホイール</kbd>拡大・縮小</div>',
+    '<h3>スマホ・マウスの操作</h3><ul class="help-list"><li>立体図の余白をドラッグすると視点が回ります。平面図の余白や手のツールでは画面を移動します。2本指で平行移動と拡大・縮小ができます。</li><li>パーツをタップし、青い回転ハンドルをドラッグして向きを変えます。ハンドルを押すと90°回転します。</li><li>机・椅子を別の机・椅子に重ね、緑色の枠が出たら指を離します。離した位置に載るので、長い天板の左右に分けて置けます。積んだ机はどの段を回しても組全体が回ります。机を長押しすると一組をまとめて選べます。上の物をドラッグすれば個別に取り出せます。下の家具を動かすと、その上の物も一緒に動きます。</li><li>「複数選択」で机を順にタップし、「暗幕を渡す」を押すと、選んだ天板に合わせた1枚の暗幕が掛かります。「コピー」やドラッグで選んだ積み重ねを一括操作できます。</li><li>暗幕を天板にドラッグすると、布が届く範囲の天板をまたぎ、余った部分が縁から垂れます。家具の編集欄にある「暗幕を掛ける」でも追加できます。</li><li>赤い破線は物体の干渉を示します。「干渉」を押すと相手の名前が分かります。</li><li>平面図の「メモ」で手書きできます。消しゴムは触れた線を消します。</li><li>「独自パーツを作成」で名前と箱の寸法を登録します。同じパーツはライブラリから追加できます。</li><li>画面下の「固定テープ」で机・椅子を積むごとの使用量を決めます。机3段なら上に載せた机2台分です。</li><li>会場設定で実寸と区画を入力できます。「保存」と「読み込み」でメモを含む配置を共有できます。</li></ul><h3>キーボード</h3><div class="help-keys"><kbd>V / H</kbd>選択 / 画面移動<kbd>R</kbd>選択パーツを90°回転<kbd>矢印</kbd>選択パーツを10 cm移動<kbd>Delete</kbd>選択パーツを削除<kbd>Ctrl / ⌘ + Z</kbd>元に戻す<kbd>ホイール</kbd>拡大・縮小</div>',
     '<button type="button" class="button primary" data-close>閉じる</button>',
   );
 function exportFile() {
