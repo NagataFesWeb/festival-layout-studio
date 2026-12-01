@@ -10,7 +10,7 @@
     />
     <title>FesPlan | 文化祭レイアウトCAD</title>
     <link rel="icon" href="mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="style.css?v=13" />
+    <link rel="stylesheet" href="style.css?v=14" />
   </head>
   <body>
     <a class="skip" href="#scene">配置図へ移動</a>
@@ -175,6 +175,9 @@
             >
               <i data-icon="pen"></i>メモ
             </button>
+            <button id="dark-tool" type="button" hidden aria-pressed="false" title="立体図の室内を暗くする">
+              <i data-icon="sun"></i>暗転
+            </button>
           </div>
           <div
             id="ink-tools"
@@ -244,8 +247,8 @@
             aria-label="選択したパーツの操作"
             hidden
           >
-            <button type="button" id="part-rotate" title="パーツを90度回転 (R)">
-              <i data-icon="rotate-cw"></i>90°回転
+            <button type="button" id="part-rotate">
+              <i data-icon="rotate-cw"></i><span>90°回転</span>
             </button>
             <button type="button" id="part-duplicate">
               <i data-icon="copy"></i><span>複製</span>
@@ -331,6 +334,6 @@
         <div class="dialog-foot" id="dialog-foot"></div>
       </form>
     </dialog>
-    <script type="module" src="app.js?v=17"></script>
+    <script type="module" src="app.js?v=18"></script>
   </body>
 </html>

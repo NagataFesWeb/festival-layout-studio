@@ -4,6 +4,9 @@ import {
   canPlaceOn,
   supportPoint,
   seatOn,
+  tapeSheet,
+  nearestSheetSide,
+  tapedSheetPose,
   stackSelection,
   stackMotion,
   keepSharedCloths,
@@ -14,7 +17,7 @@ import {
   MAX_LEVELS,
   MAX_INK_POINTS,
   round,
-} from "./model.js?v=16";
+} from "./model.js?v=18";
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -150,11 +153,13 @@ export function installGestures(ui) {
           graph.levels.get(base.id).depth + span <= MAX_LEVELS,
       );
       g.eligible = new Set(g.supports.map((i) => i.id));
-      g.origin = [item.x, item.y];
+      const pose = item.type === "sheet" && item.on
+        ? tapedSheetPose(item, graph.byId.get(item.on)) : item;
+      g.origin = [pose.x, pose.y];
       if (item.on) {
         const elevation = graph.levels.get(id).z;
         g.origin = geometry.world(
-          ...geometry.screen(item.x, item.y, elevation),
+          ...geometry.screen(pose.x, pose.y, elevation),
         );
       }
       g.worldStart = geometry.world(...pt);
@@ -289,7 +294,10 @@ export function installGestures(ui) {
     if (target) {
       const z = geometry.graph.levels.get(target.id).z + target.height;
       const at = hit ? geometry.world(pt[0], pt[1], z) : [x, y];
-      if (item.type === "curtain") {
+      if (item.type === "sheet") {
+        tapeSheet(item, target, nearestSheetSide(target, ...at));
+        ({ x, y, angle } = item);
+      } else if (item.type === "curtain") {
         x = snap(at[0]);
         y = snap(at[1]);
       } else {
@@ -310,9 +318,8 @@ export function installGestures(ui) {
       }
       item.on = target.id;
       ui.label(
-        item.type === "curtain"
-          ? "離すとこの位置に掛ける"
-          : "離すとこの位置に載せる",
+        { curtain: "離すとこの位置に掛ける", sheet: "離すとこの面に貼る" }[item.type] ??
+          "離すとこの位置に載せる",
       );
     } else {
       delete item.on;
@@ -445,7 +452,7 @@ export function installGestures(ui) {
     }
     if (g.mode === "rotate") {
       const item = g.poses[0].item;
-      if (item.on && item.type !== "curtain") {
+      if (item.on && item.type !== "curtain" && item.type !== "sheet") {
         const pos = seatOn(
           g.geometry.graph.byId.get(item.on),
           item,

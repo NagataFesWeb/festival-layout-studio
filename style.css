@@ -1415,7 +1415,8 @@ button {
     padding: 0 6px;
   }
 }
-#memo-tool {
+#memo-tool,
+#dark-tool {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1423,6 +1424,19 @@ button {
   border-radius: 5px;
   font-size: 13px;
   font-weight: 600;
+}
+@media (max-width: 400px) {
+  #dark-tool .icon {
+    display: none;
+  }
+  #dark-tool {
+    padding-inline: 6px;
+  }
+}
+.inspector [data-sheet-side][aria-pressed="true"] {
+  background: var(--wash);
+  color: var(--primary);
+  border-color: var(--primary);
 }
 #ink-tools {
   top: 66px;

@@ -31,13 +31,17 @@ import {
   MAX_ITEMS,
   MAX_LEVELS,
   isSupport,
+  isEffect,
+  canTapeTo,
+  tapeSheet,
+  sheetSides,
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=16";
-import { interferences } from "./interference.js?v=16";
-import { drawScene, drawThumb } from "./drawing.js?v=16";
-import { installGestures } from "./gestures.js?v=16";
+} from "./model.js?v=18";
+import { interferences } from "./interference.js?v=18";
+import { drawScene, drawThumb } from "./drawing.js?v=18";
+import { installGestures } from "./gestures.js?v=18";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
@@ -247,7 +251,7 @@ function renderMain() {
     meters(room.width) + " × " + meters(room.depth) + " m";
   for (const type of ["desk", "chair", "person"])
     $(type + "-total").textContent = format(t[type]);
-  const equipment = t.box + t.lectern + t.locker + t.curtain;
+  const equipment = t.box + t.lectern + t.locker + t.curtain + t.sheet + t.fog + t.light;
   $("box-total").textContent = format(equipment);
   $("box-stat").hidden = !equipment;
   $("tape-total").textContent = format(t.tape, 3);
@@ -267,6 +271,7 @@ function renderMain() {
     ["select-tool", tool === "select"],
     ["pan-tool", tool === "pan"],
     ["group-tool", tool === "multi"],
+    ["dark-tool", view.mode === "3d" && Boolean(view.dark)],
   ]) {
     $(id).classList.toggle("active", active);
     $(id).setAttribute("aria-pressed", active);
@@ -274,6 +279,7 @@ function renderMain() {
   const memo = tool === "pen" || tool === "erase";
   $("orbit").hidden = view.mode === "2d";
   $("memo-tool").hidden = view.mode !== "2d";
+  $("dark-tool").hidden = view.mode !== "3d";
   $("ink-tools").hidden = !memo;
   for (const [id, on] of [
     ["memo-tool", memo],
@@ -313,6 +319,9 @@ function renderMain() {
   const item = graph.byId.get(selected);
   $("part-actions").hidden = tool !== "select" || !item;
   if (!$("part-actions").hidden) {
+    $("part-rotate").querySelector("span").textContent = item.type === "sheet" && item.on
+      ? "貼る面を変更"
+      : "90°回転";
     const stacked =
       graph.children.has(selected) &&
       stackMotion(graph, assembly(graph, item), selected).poses.length > 1;
@@ -376,7 +385,7 @@ function partsPanel() {
             person: "人物モデル",
           }[key] ?? names[type];
         const size =
-          type === "curtain"
+          type === "curtain" || type === "sheet"
             ? format(d.width) + " × " + format(d.depth) + " m"
             : type === "person"
               ? "身長 " + d.height * 100 + " cm"
@@ -488,9 +497,8 @@ function listPanel(issues = false) {
         "<small>" +
         (escape(warning) ||
           (i.on
-            ? i.type === "curtain"
-              ? "掛けた暗幕"
-              : graph.levels.get(i.id).depth + "段目"
+            ? ({ curtain: "掛けた暗幕", sheet: "テープ留め済み" })[i.type] ??
+              graph.levels.get(i.id).depth + "段目"
             : "1 " + units[i.type])) +
         "</small></button>"
       );
@@ -511,6 +519,7 @@ function inspector(i) {
   const graph = supportGraph(project.items),
     warning = warningText(i, graph);
   const mounted = i.on ? graph.byId.get(i.on) : null;
+  const sheet = i.type === "sheet", cloth = sheet || i.type === "curtain";
   return (
     '<section class="side-section inspector"><button class="crumb" data-action="parts">' +
     icon("component") +
@@ -526,20 +535,34 @@ function inspector(i) {
     " <span>" +
     escape(warning) +
     "</span></p>" +
-    '<fieldset><legend>配置</legend><div class="fields">' +
+    (sheet && mounted
+      ? '<fieldset><legend>貼る面</legend><div class="row-actions">' +
+        sheetSides.map((label, side) => '<button class="mini-action" data-sheet-side="' + side +
+          '" aria-pressed="' + (side === (i.side ?? 0)) + '">' + label + '</button>').join("") +
+        '</div></fieldset>'
+      : '<fieldset><legend>配置</legend><div class="fields">' +
     f("X 座標 (m)", "x", -1000, 1000) +
     f("Y 座標 (m)", "y", -1000, 1000) +
     f("回転 (°)", "angle", -360, 360) +
-    "</div></fieldset>" +
+    "</div></fieldset>") +
     "<fieldset><legend>" +
-    (i.type === "curtain" ? "広げた布の寸法" : "パーツ寸法") +
+    (cloth ? "広げた寸法" : "パーツ寸法") +
     '</legend><div class="fields">' +
     f("幅 (m)", "width", 0.05, 20) +
-    f(i.type === "curtain" ? "長さ (m)" : "奥行 (m)", "depth", 0.05, 20) +
-    (i.type === "curtain"
+    f(cloth ? "長さ (m)" : "奥行 (m)", "depth", 0.05, 20) +
+    (cloth
       ? ""
       : f(i.type === "person" ? "身長 (m)" : "高さ (m)", "height", 0.05, 10)) +
     "</div></fieldset>" +
+    (isEffect(i.type)
+      ? '<fieldset><legend>演出</legend><label class="display-row"><input type="checkbox" name="active"' +
+        (i.active ? " checked" : "") + ">" + (i.type === "light" ? "ライトを点灯" : "フォグを出す") +
+        '</label><div class="fields">' +
+        f(i.type === "light" ? "明るさ (%)" : "濃さ (%)", "strength", 0, 100, 1) +
+        f("届く距離 (m)", "reach", 0.3, 20) +
+        (i.type === "light" ? '<label class="field">光の色<input type="color" name="color" value="' + escape(i.color) + '"></label>' : "") +
+        '</div></fieldset>'
+      : "") +
     (i.type === "curtain"
       ? '<fieldset><legend>折り曲げ</legend><div class="fields">' +
         numberField("曲げ角度 (°)", "bendAngle", i.bendAngle ?? 0, -90, 90) +
@@ -548,7 +571,7 @@ function inspector(i) {
       : "") +
     (mounted
       ? '<p class="section-note">' +
-        (i.type === "curtain" ? "掛け先" : "載せ先") +
+        (i.type === "curtain" ? "掛け先" : sheet ? "貼り付け先" : "載せ先") +
         "　" +
         (i.type === "curtain"
           ? clothSurface(i, graph)
@@ -566,6 +589,9 @@ function inspector(i) {
       ? '<button class="new-part" data-action="drape">' +
         icon("plus") +
         "暗幕を掛ける</button>"
+      : "") +
+    (canTapeTo(i.type) && graph.levels.get(i.id).depth < MAX_LEVELS
+      ? '<button class="new-part" data-action="tape-sheet">' + icon("plus") + '側面にシートを貼る</button>'
       : "") +
     (furniture
       ? '<fieldset><legend>固定テープ</legend><div class="fields">' +
@@ -785,6 +811,10 @@ function movingParts(graph, item) {
 function correctMounted(graph, item, detachOutside) {
   if (!item.on) return;
   const base = graph.byId.get(item.on);
+  if (item.type === "sheet") {
+    tapeSheet(item, base);
+    return;
+  }
   if (item.type === "curtain") {
     graph.cloths?.delete(item.id);
     const { contacts, beneath } = clothSurface(item, graph);
@@ -819,6 +849,10 @@ function duplicateItem() {
   if (item) add(item.type, item);
 }
 function rotateSelection(graph, item, degrees) {
+  if (item.type === "sheet" && item.on) {
+    tapeSheet(item, graph.byId.get(item.on), ((item.side ?? 0) + Math.round(degrees / 90) + 4) % 4);
+    return;
+  }
   const root = rotationRoot(graph, item);
   setPose(
     movingParts(graph, root),
@@ -860,6 +894,26 @@ $("side-content").addEventListener("click", (e) => {
   if (!b) return;
   if (b.dataset.add === "longDesk") add("desk", longDesk);
   else if (b.dataset.add) add(b.dataset.add);
+  if (b.dataset.sheetSide !== undefined) {
+    const sheet = getSelected();
+    const base = project.items.find((item) => item.id === sheet?.on);
+    if (sheet?.type === "sheet" && base)
+      update(() => tapeSheet(sheet, base, Number(b.dataset.sheetSide)));
+  }
+  if (b.dataset.action === "tape-sheet") {
+    const base = getSelected();
+    if (project.items.length >= MAX_ITEMS) return tell("配置数の上限に達しています");
+    if (base && canTapeTo(base.type)) {
+      const sheet = makeItem("sheet", base.x, base.y);
+      tapeSheet(sheet, base);
+      update(() => {
+        project.items.push(sheet);
+        selected = sheet.id;
+      });
+      drawer(false);
+      tell("シートをテープ2か所で貼りました");
+    }
+  }
   if (b.dataset.bend !== undefined && getSelected()?.type === "curtain")
     update(() => {
       delete getSelected().autoBend;
@@ -941,6 +995,13 @@ $("side-content").addEventListener("change", (e) => {
   }
   const i = getSelected();
   if (!i || !el.name) return;
+  if (el.name === "active" || el.name === "color") {
+    const before = snapshot();
+    i[el.name] = el.name === "active" ? el.checked : el.value;
+    remember(before);
+    renderMain();
+    return;
+  }
   if (!el.reportValidity()) {
     el.value = i[el.name];
     return;
@@ -979,6 +1040,7 @@ $("side-content").addEventListener("change", (e) => {
 $("undo").onclick = () => history(back, forward);
 $("redo").onclick = () => history(forward, back);
 $("view-2d").onclick = () => viewChange({ mode: "2d", panX: 0, panY: 0 });
+$("dark-tool").onclick = () => viewChange({ dark: !project.view.dark });
 $("view-3d").onclick = () => {
   if (tool === "pen" || tool === "erase") tool = "select";
   viewChange({ mode: "3d", panX: 0, panY: 0 });
@@ -1318,7 +1380,7 @@ function tapeDialog() {
 $("tape-settings").onclick = tapeDialog;
 $("box-stat").onclick = () => {
   const t = totals(project);
-  const counts = ["lectern", "locker", "curtain"]
+  const counts = ["lectern", "locker", "curtain", "sheet", "fog", "light"]
     .filter((k) => t[k])
     .map((k) => names[k] + "　" + t[k] + units[k]);
   for (const p of project.parts) {

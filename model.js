@@ -8,6 +8,9 @@ export const types = [
   "lectern",
   "locker",
   "curtain",
+  "sheet",
+  "fog",
+  "light",
   "person",
 ];
 export const names = {
@@ -16,6 +19,9 @@ export const names = {
   lectern: "教卓",
   locker: "ロッカー",
   curtain: "暗幕",
+  sheet: "テープ留めシート",
+  fog: "フォグマシーン",
+  light: "ライト",
   person: "人物",
   box: "独自パーツ",
 };
@@ -25,15 +31,22 @@ export const units = {
   lectern: "台",
   locker: "台",
   curtain: "枚",
+  sheet: "枚",
+  fog: "台",
+  light: "台",
   person: "人",
   box: "個",
 };
 export const isFurniture = (type) => type === "desk" || type === "chair";
 export const isSupport = (type) =>
   ["desk", "chair", "lectern", "locker", "box"].includes(type);
+export const isEffect = (type) => type === "fog" || type === "light";
+export const canTapeTo = (type) => ["desk", "lectern", "locker", "box"].includes(type);
 export const canPlaceOn = (unit, base) =>
-  (isFurniture(unit.type) || unit.type === "box" || unit.type === "curtain") &&
-  isSupport(base.type);
+  unit.type === "sheet"
+    ? canTapeTo(base.type)
+    : (isFurniture(unit.type) || unit.type === "box" || unit.type === "curtain" ||
+        isEffect(unit.type)) && isSupport(base.type);
 export const MAX_LEVELS = 30;
 export const MAX_ITEMS = 500 * MAX_LEVELS;
 export const INK_COLORS = ["#255fc2", "#b34c43", "#283a4e"];
@@ -46,6 +59,9 @@ export const defaults = {
   lectern: { width: 1.2, depth: 0.6, height: 1, pitch: 0 },
   locker: { width: 0.3, depth: 0.45, height: 1.8, pitch: 0 },
   curtain: { width: 1.8, depth: 3, height: 0.008, pitch: 0 },
+  sheet: { width: 1.8, depth: 3, height: 0.008, pitch: 0 },
+  fog: { width: 0.26, depth: 0.35, height: 0.18, pitch: 0, active: true, strength: 70, reach: 3 },
+  light: { width: 0.23, depth: 0.23, height: 0.28, pitch: 0, active: true, strength: 85, reach: 5, color: "#70c7ff" },
 };
 export const round = (value) => Math.round(value * 1000) / 1000;
 export const normalizeAngle = (n) => round(((n % 360) + 360) % 360) % 360;
@@ -842,6 +858,61 @@ function floorSheet(cloth) {
   };
 }
 
+export const sheetSides = ["手前", "左", "奥", "右"];
+export function tapedSheetPose(sheet, base, side = sheet.side ?? 0) {
+  const distance = (side % 2 ? base.width : base.depth) / 2;
+  const angle = normalizeAngle(base.angle + 90 * side);
+  const [dx, dy] = rotate(0, distance, angle);
+  return { x: round(base.x + dx), y: round(base.y + dy), angle, side };
+}
+export function tapeSheet(sheet, base, side) {
+  Object.assign(sheet, tapedSheetPose(sheet, base, side), { on: base.id });
+}
+export function nearestSheetSide(base, x, y) {
+  const [u, v] = rotate(x - base.x, y - base.y, -base.angle);
+  const distances = [base.depth / 2 - v, base.width / 2 + u,
+    base.depth / 2 + v, base.width / 2 - u];
+  return distances.indexOf(Math.min(...distances));
+}
+export function tapedSheetSurface(sheet, graph) {
+  graph.sheets ??= new Map();
+  if (graph.sheets.has(sheet.id)) return graph.sheets.get(sheet.id);
+  const base = graph.byId.get(sheet.on);
+  if (!base) {
+    const mesh = floorSheet(sheet);
+    graph.sheets.set(sheet.id, mesh);
+    return mesh;
+  }
+  const { angle, side } = tapedSheetPose(sheet, base);
+  const [dx, dy] = rotate(0, (side % 2 ? base.width : base.depth) / 2, angle);
+  const top = graph.levels.get(base.id).z + base.height;
+  const at = (u, v, z) => {
+    const [x, y] = rotate(u, v, angle);
+    return [base.x + dx + x, base.y + dy + y, z];
+  };
+  const hem = Math.min(0.34, Math.max(0, sheet.depth - top) * 0.22);
+  const foot = 0.012;
+  const profile = [
+    [foot, top],
+    [foot, Math.max(0, top - sheet.depth)],
+  ];
+  if (hem > 0.002)
+    profile.push([foot + hem * 0.42, 0.025], [foot + hem, 0]);
+  const points = profile.flatMap(([v, z]) => [at(-sheet.width / 2, v, z), at(sheet.width / 2, v, z)]);
+  const faces = [];
+  for (let i = 2; i < points.length; i += 2)
+    faces.push([i - 2, i - 1, i + 1], [i - 2, i + 1, i]);
+  // The pieces of tape straddle the edge and appear in both views.
+  const spread = Math.min(sheet.width, side % 2 ? base.depth : base.width) * 0.32;
+  const tape = [-spread, spread].map((x) => [
+    at(x, -0.055, top + 0.004), at(x, foot, top + 0.004),
+    at(x, foot + 0.002, top - Math.min(0.065, sheet.depth / 2)),
+  ]);
+  const mesh = { points, faces, tape, ...extent(points) };
+  graph.sheets.set(sheet.id, mesh);
+  return mesh;
+}
+
 // Reuse unaffected sheets when another object moves. World height matters
 // here because moving or resizing a lower desk can raise the entire stack.
 const savedSurfaces = new WeakMap();
@@ -1506,8 +1577,9 @@ function coveredByZones(points, zones) {
   return true;
 }
 export function placementIssue(project, item, graph) {
-  if (item.type === "curtain" && (item.on || item.bendAngle)) {
-    const mesh = clothSurface(item, graph ?? supportGraph(project.items));
+  if ((item.type === "curtain" && (item.on || item.bendAngle)) || (item.type === "sheet" && item.on)) {
+    graph ??= supportGraph(project.items);
+    const mesh = item.type === "sheet" ? tapedSheetSurface(item, graph) : clothSurface(item, graph);
     if (
       mesh.min[0] < -1e-5 ||
       mesh.min[1] < -1e-5 ||
@@ -1542,6 +1614,9 @@ export function totals(project) {
     lectern: 0,
     locker: 0,
     curtain: 0,
+    sheet: 0,
+    fog: 0,
+    light: 0,
     box: 0,
     anchors: 0,
     deskSteps: 0,
@@ -1550,6 +1625,7 @@ export function totals(project) {
   for (const item of project.items) {
     t[item.type]++;
     t.anchors += item.anchors;
+    if (item.type === "sheet" && item.on) t.anchors += 2;
     if (item.on !== undefined && isFurniture(item.type))
       t[item.type + "Steps"]++;
   }
@@ -1674,7 +1750,7 @@ export function validateProject(raw) {
       y: num(i.y, -1000, 1000),
       width: num(i.width, 0.05, 20),
       depth: num(i.depth, 0.05, 20),
-      height: num(i.height, type === "curtain" ? 0.001 : 0.05, 10),
+      height: num(i.height, type === "curtain" || type === "sheet" ? 0.001 : 0.05, 10),
       angle: num(i.angle, -360, 360),
       pitch: num(i.pitch, 0, 10),
       anchors: num(i.anchors, 0, 500, true),
@@ -1686,6 +1762,16 @@ export function validateProject(raw) {
     items.push(item);
     if (!old) {
       if (i.on !== undefined) item.on = str(i.on, 80);
+      if (type === "sheet" && i.side !== undefined) item.side = num(i.side, 0, 3, true);
+      if (isEffect(type)) {
+        item.active = choice(i.active ?? defaults[type].active, [true, false]);
+        item.strength = num(i.strength ?? defaults[type].strength, 0, 100);
+        item.reach = num(i.reach ?? defaults[type].reach, 0.3, 20);
+        if (type === "light") {
+          item.color = i.color ?? defaults.light.color;
+          if (typeof item.color !== "string" || !/^#[0-9a-f]{6}$/i.test(item.color)) fail();
+        }
+      }
       if (type === "curtain" && i.autoBend === true) item.autoBend = true;
       if (type === "curtain" && i.bendAngle !== undefined)
         item.bendAngle = num(i.bendAngle, -90, 90);
@@ -1757,6 +1843,7 @@ export function validateProject(raw) {
   };
   for (const k of ["grid", "dims", "zones", "snap"])
     view[k] = choice(v[k], [true, false]);
+  if (v.dark !== undefined) view.dark = choice(v.dark, [true, false]);
   return {
     format: "fesplan",
     version: 3,

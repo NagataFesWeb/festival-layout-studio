@@ -1,4 +1,4 @@
-import { clothSurface } from "./model.js?v=16";
+import { clothSurface, tapedSheetSurface } from "./model.js?v=18";
 
 import { body, clothFaces, nearby, faceThroughBox } from "./shape.js?v=13";
 
@@ -110,8 +110,8 @@ export function interferences(graph) {
     shapes = [];
   let pairs = 0;
   for (const item of graph.byId.values()) {
-    if (item.type === "curtain") {
-      const mesh = clothSurface(item, graph);
+    if (item.type === "curtain" || item.type === "sheet") {
+      const mesh = item.type === "sheet" ? tapedSheetSurface(item, graph) : clothSurface(item, graph);
       shapes.push({ item, mesh, min: mesh.min, max: mesh.max });
     } else shapes.push(body(item, graph.levels.get(item.id).z));
   }

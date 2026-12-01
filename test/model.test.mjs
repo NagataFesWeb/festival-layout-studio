@@ -12,6 +12,8 @@ import {
   setPose,
   supportPoint,
   clothSurface,
+  tapeSheet,
+  tapedSheetSurface,
   rimHeight,
   curtainAcross,
   placeCurtainAcross,
@@ -54,11 +56,39 @@ test("counts include every unit; tape includes added levels and manual fixing po
     lectern: 0,
     locker: 0,
     curtain: 0,
+    sheet: 0,
+    fog: 0,
+    light: 0,
     tape: 5.5,
     rolls: 1,
   });
   p.tape.rollM = 1;
   assert.equal(totals(p).rolls, 6);
+});
+test("a side sheet follows a rotated desk and saves together with the lighting preview", () => {
+  const project = makeProject(false);
+  const desk = makeItem("desk", 3, 3);
+  const sheet = makeItem("sheet", 3, 3);
+  tapeSheet(sheet, desk, 1);
+  const fog = makeItem("fog", 4, 3, { active: false, strength: 35 });
+  const light = makeItem("light", 5, 3, { color: "#ff8330", reach: 4 });
+  project.items.push(desk, sheet, fog, light);
+  project.view.dark = true;
+  const before = tapedSheetSurface(sheet, supportGraph(project.items));
+  assert.equal(before.tape.length, 2);
+  assert.equal(before.max[2], desk.height);
+  assert.equal(before.min[2], 0);
+  assert.equal(totals(project).anchors, 2);
+  assert.equal(totals(project).tape, 0.66);
+  assert.equal(interferences(supportGraph(project.items)).pairs, 0);
+  desk.angle = 90;
+  desk.x = 4;
+  const after = tapedSheetSurface(sheet, supportGraph(project.items));
+  assert.ok(Math.abs(after.points[0][1] - (desk.y - desk.width / 2 - 0.012)) < 1e-8);
+  assert.deepEqual(validateProject(JSON.parse(JSON.stringify(project))), project);
+  delete sheet.on;
+  assert.ok(tapedSheetSurface(sheet, supportGraph(project.items)).points.every((p) => p[2] === 0));
+  assert.equal(totals(project).anchors, 0);
 });
 test("a rotated footprint may span adjoining zones, but not a gap or an excluded strip", () => {
   const p = makeProject(false),

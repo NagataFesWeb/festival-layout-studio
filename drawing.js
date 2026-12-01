@@ -6,9 +6,11 @@ import {
   stackRoot,
   rotationRoot,
   clothSurface,
-} from "./model.js?v=16";
+  tapedSheetSurface,
+  isEffect,
+} from "./model.js?v=18";
 import { clothFaces } from "./shape.js?v=13";
-import { interferences } from "./interference.js?v=16";
+import { interferences } from "./interference.js?v=18";
 
 const rad = (n) => (n * Math.PI) / 180;
 const TAU = Math.PI * 2;
@@ -268,6 +270,22 @@ function objectDraw(ctx, item, cam, proj, scale) {
     box(0, 0, 0, w, d, h, ["#c0b6db", "#a093bc", "#87789f"]);
     return;
   }
+  if (isEffect(item.type)) {
+    const housing = ["#596879", "#3b4657", "#273342"];
+    if (item.type === "fog") {
+      box(0, 0, 0, w, d, h * 0.8, housing);
+      box(0, -d * 0.22, h * 0.8, w * 0.55, d * 0.24, h * 0.2, housing);
+      box(0, d * 0.43, h * 0.4, w * 0.46, d * 0.19, h * 0.2,
+        ["#9da9b8", "#687789", "#596879"]);
+    } else {
+      box(0, 0, 0, w, d, h * 0.2, housing);
+      box(0, 0, h * 0.2, w * 0.65, d * 0.48, h * 0.28, housing);
+      box(0, 0, h * 0.48, w * 0.88, d * 0.9, h * 0.52, housing);
+      const lens = item.active ? item.color : "#8192a4";
+      box(0, d * 0.44, h * 0.62, w * 0.59, d * 0.13, h * 0.29, [lens, lens, lens]);
+    }
+    return;
+  }
   if (item.type === "person") {
     person();
     return;
@@ -359,13 +377,13 @@ function projectCloth(mesh, cam, screen) {
   if (!cam.plan) faces.sort((a, b) => a.depth - b.depth);
   return { points, faces };
 }
-function drawCloth(ctx, paint, layer = "all", warning = false) {
+function drawCloth(ctx, paint, layer = "all", warning = false, colors = clothColors) {
   let shade = -1;
   function flush() {
     if (shade < 0) return;
     ctx.fillStyle = ctx.strokeStyle = warning
       ? ["#814047", "#794047", "#6b363f", "#562c34"][shade]
-      : clothColors[shade];
+      : colors[shade];
     ctx.fill();
     ctx.lineWidth = 0.45;
     ctx.stroke();
@@ -391,6 +409,15 @@ function drawCloth(ctx, paint, layer = "all", warning = false) {
   flush();
   return paint.points;
 }
+const sheetColors = ["#72869b", "#63778d", "#53687f", "#455a72"];
+function paintTape(ctx, mesh, project, scale) {
+  for (const segment of mesh.tape ?? []) {
+    const points = segment.map((p) => project(...p));
+    const width = Math.max(2, Math.min(8, scale * 0.035));
+    path(ctx, points, null, "#463f30", width + 1);
+    path(ctx, points, null, "#eac983", width);
+  }
+}
 export function drawThumb(canvas, type, dimensions = defaults[type]) {
   const { ctx, w, h } = surface(canvas);
   if (!w || !h) return;
@@ -414,7 +441,7 @@ export function drawThumb(canvas, type, dimensions = defaults[type]) {
   const mesh =
     type === "curtain"
       ? clothSurface(sheet, supportGraph([base, sheet]))
-      : null;
+      : type === "sheet" ? tapedSheetSurface(sheet, supportGraph([base, sheet])) : null;
   const points = mesh
     ? mesh.points.map((p) => cam.project(...p))
     : corners(item).flatMap(([x, y]) => [
@@ -435,7 +462,10 @@ export function drawThumb(canvas, type, dimensions = defaults[type]) {
     return [ox + a * scale, oy + b * scale];
   };
   ellipse(ctx, ox, oy + 1, w * 0.27, h * 0.065, "rgba(67,88,105,.09)");
-  if (mesh) drawCloth(ctx, projectCloth(mesh, cam, p));
+  if (mesh) {
+    drawCloth(ctx, projectCloth(mesh, cam, p), "all", false, type === "sheet" ? sheetColors : clothColors);
+    paintTape(ctx, mesh, p, scale);
+  }
   else objectDraw(ctx, item, cam, p, scale);
 }
 // Camera changes reuse the support graph and collision report. A snapshot
@@ -455,6 +485,7 @@ const geometryFields = [
   "supportRows",
   "bendAngle",
   "bendAt",
+  "side",
 ];
 function sceneGraph(items) {
   const cached = sceneCache.get(items);
@@ -480,11 +511,95 @@ function sceneGraph(items) {
   });
   return graph;
 }
+function stageEffects(ctx, project, graph, screen, scale, floor, w, h) {
+  const { room, view, items } = project;
+  if (view.dark) {
+    ctx.fillStyle = "rgba(8, 14, 28, .80)";
+    ctx.fillRect(0, 0, w, h);
+  }
+  const effects = [];
+  for (const item of items) {
+    if (!isEffect(item.type) || !item.active || !item.strength) continue;
+    const a = rad(item.angle);
+    const dx = -Math.sin(a), dy = Math.cos(a);
+    const x = item.x + dx * item.depth * 0.5;
+    const y = item.y + dy * item.depth * 0.5;
+    if (x < 0 || x > room.width || y < 0 || y > room.depth) continue;
+    const roomEdge = (position, direction, limit) =>
+      direction > 1e-8 ? (limit - position) / direction :
+        direction < -1e-8 ? -position / direction : Infinity;
+    const reach = Math.min(item.reach, roomEdge(x, dx, room.width), roomEdge(y, dy, room.depth));
+    if (reach < 0.02) continue;
+    const z = graph.levels.get(item.id).z + item.height * (item.type === "light" ? 0.76 : 0.48);
+    effects.push({ item, x, y, z, dx, dy, reach, power: item.strength / 100 });
+  }
+  const lights = effects.filter(({ item }) => item.type === "light");
+  const fogs = effects.filter(({ item }) => item.type === "fog");
+  const alpha = (color, opacity) => color + Math.round(255 * Math.min(1, opacity)).toString(16).padStart(2, "0");
+  function glow(x, y, rx, ry, color, power, angle = 0) {
+    if (rx < 0.01 || ry < 0.01 || x + rx < 0 || x - rx > w || y + rx < 0 || y - rx > h) return;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.scale(rx, ry);
+    const fill = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    fill.addColorStop(0, alpha(color, power));
+    fill.addColorStop(0.45, alpha(color, power * 0.48));
+    fill.addColorStop(1, alpha(color, 0));
+    ctx.fillStyle = fill;
+    ctx.fillRect(-1, -1, 2, 2);
+    ctx.restore();
+  }
+  ctx.save();
+  path(ctx, floor.map((p) => screen(...p)), "transparent");
+  ctx.clip();
+  for (const { item, x, y, dx, dy, reach, power } of lights) {
+    const spot = reach * 0.87;
+    const [sx, sy] = screen(x + dx * spot, y + dy * spot, 0);
+    glow(sx, sy, scale * (0.22 + reach * 0.22), scale * (0.11 + reach * 0.135),
+      item.color, power * (view.dark ? 0.68 : 0.32));
+  }
+  ctx.restore();
+  for (const { x, y, z, dx, dy, reach, power } of fogs) {
+    const a = screen(x, y, z), b = screen(x + dx, y + dy, z);
+    const angle = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    for (let n = 0; n < 11; n++) {
+      const t = (n + 1) / 12, forward = reach * t;
+      const lateral = Math.sin(n * 2.39) * (0.05 + 0.31 * forward);
+      const px = Math.max(0, Math.min(room.width, x + dx * forward - dy * lateral));
+      const py = Math.max(0, Math.min(room.depth, y + dy * forward + dx * lateral));
+      const pz = Math.max(0.06, z * (1 - t * 0.54) + Math.sin(n * 1.9) * 0.11 * t);
+      const [sx, sy] = screen(px, py, pz);
+      const tint = lights.find((light) => {
+        const u = px - light.x, v = py - light.y;
+        const d = u * light.dx + v * light.dy;
+        return d >= 0 && d <= light.reach && Math.abs(u * light.dy - v * light.dx) < 0.16 + d * 0.22;
+      });
+      glow(sx, sy, scale * (0.18 + forward * 0.32), scale * (0.09 + forward * 0.14),
+        tint?.item.color ?? "#dce8f3", power * (view.dark ? 0.36 : 0.45) * (1 - t * 0.5), angle);
+    }
+  }
+  for (const { item, x, y, z, dx, dy, reach, power } of lights) {
+    const a = screen(x, y, z), end = screen(x + dx * reach, y + dy * reach, Math.max(0.06, z - reach * 0.18));
+    const length = Math.hypot(end[0] - a[0], end[1] - a[1]);
+    const half = Math.min(scale * (0.1 + reach * 0.21), length * 0.58);
+    const nx = -(end[1] - a[1]) / (length || 1), ny = (end[0] - a[0]) / (length || 1);
+    const beam = ctx.createLinearGradient(...a, ...end);
+    beam.addColorStop(0, alpha(item.color, power * (view.dark ? 0.46 : 0.19)));
+    beam.addColorStop(0.38, alpha(item.color, power * (view.dark ? 0.27 : 0.12)));
+    beam.addColorStop(1, alpha(item.color, 0));
+    path(ctx, [a, [end[0] + nx * half, end[1] + ny * half],
+      [end[0] - nx * half, end[1] - ny * half]], beam);
+    glow(...a, Math.max(6, scale * 0.34), Math.max(6, scale * 0.34), item.color, power * 0.85);
+    ellipse(ctx, ...a, Math.max(1.8, scale * 0.035), Math.max(1.8, scale * 0.035), item.color);
+  }
+}
 export function drawScene(canvas, project, selected, options = {}) {
   const { ctx, w, h } = surface(canvas);
   if (!w || !h) return;
   const { room: r, view: v } = project,
     plan = v.mode === "2d",
+    dark = !plan && v.dark,
     cam = camera(v.angle, plan, v.elevation);
   const rw = r.width,
     rd = r.depth,
@@ -668,7 +783,7 @@ export function drawScene(canvas, project, selected, options = {}) {
     ctx.translate(...p);
     ctx.rotate(ang);
     const len = Math.hypot(q[0] - p[0], q[1] - p[1]),
-      color = "#8494a0";
+      color = dark ? "#9caecc" : "#8494a0";
     path(
       ctx,
       [
@@ -694,19 +809,21 @@ export function drawScene(canvas, project, selected, options = {}) {
     if (Math.cos(ang) < 0) ctx.rotate(Math.PI);
     ctx.font = "500 " + (w < 480 ? 11 : 13) + "px Bahnschrift, sans-serif";
     const width = ctx.measureText(label).width + 10;
-    ctx.fillStyle = "#f3f6f9";
+    ctx.fillStyle = dark ? "#303747" : "#f3f6f9";
     ctx.fillRect(-width / 2, -8, width, 16);
-    ctx.fillStyle = "#526778";
+    ctx.fillStyle = dark ? "#d5e2f3" : "#526778";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(label, 0, 1);
     ctx.restore();
   }
-  if (v.dims) {
+  function dimensions() {
+    if (!v.dims) return;
     const f = (n) => (Number.isInteger(n) ? n.toFixed(1) : String(n));
     dimension([0, dimY], [rw, dimY], f(rw) + " m");
     dimension([dimX, 0], [dimX, rd], f(rd) + " m");
   }
+  if (!dark) dimensions();
   const ordered = [],
     hits = [];
   const byDepth = (a, b) => cam.depth(a.x, a.y) - cam.depth(b.x, b.y);
@@ -769,9 +886,20 @@ export function drawScene(canvas, project, selected, options = {}) {
     const atHeight = (x, y, dz = 0) => project2(x, y, z + dz);
     const top = base.map(([x, y]) => atHeight(x, y, item.height));
     let coords;
+    let edge;
     if (item.type === "curtain")
       coords = paintSheet(item, scheduled.has(item.id) ? "front" : "all");
-    else {
+    else if (item.type === "sheet") {
+      const mesh = tapedSheetSurface(item, graph);
+      const paint = projectCloth(mesh, cam, project2);
+      projected.set(item.id, paint);
+      coords = drawCloth(ctx, paint, "all", collisions.members.has(item.id), sheetColors);
+      if (plan && mesh.tape) {
+        edge = coords.slice(0, 2);
+        path(ctx, edge, null, sheetColors[1], 3);
+      }
+      paintTape(ctx, mesh, project2, scale);
+    } else {
       objectDraw(ctx, item, cam, atHeight, scale);
       coords = [...base.map(([x, y]) => atHeight(x, y)), ...top];
     }
@@ -781,6 +909,7 @@ export function drawScene(canvas, project, selected, options = {}) {
       polygon: outline,
       top,
       cloth: projected.get(item.id),
+      edge,
     });
     const selectedHere =
         item.id === selected || options.activeIds?.has(item.id),
@@ -802,6 +931,7 @@ export function drawScene(canvas, project, selected, options = {}) {
       plan &&
       depth > 1 &&
       item.type !== "curtain" &&
+      item.type !== "sheet" &&
       !graph.children.has(item.id)
     ) {
       const [x, y] = project2(item.x, item.y);
@@ -814,7 +944,7 @@ export function drawScene(canvas, project, selected, options = {}) {
     }
   }
   for (const item of ordered)
-    if (item.type === "curtain" && !item.on) {
+    if ((item.type === "curtain" || item.type === "sheet") && !item.on) {
       floorSheets.add(item.id);
       drawItem(item);
     }
@@ -824,6 +954,15 @@ export function drawScene(canvas, project, selected, options = {}) {
     if (!scheduled.has(item.id) && !floorSheets.has(item.id)) drawItem(item);
     for (const cloth of late.get(n) ?? []) drawItem(cloth);
   });
+  if (!plan) {
+    stageEffects(ctx, project, graph, project2, scale, floor, w, h);
+    if (dark) {
+      dimensions();
+      for (const hit of hits)
+        if (hit.id === selected || options.activeIds?.has(hit.id))
+          path(ctx, [...hit.polygon, hit.polygon[0]], null, "#a6d2ff", 2);
+    }
+  }
   if (plan) {
     for (const stroke of project.memos) {
       const pts = stroke.points.map(([x, y]) => project2(x, y)),
@@ -878,7 +1017,7 @@ export function drawScene(canvas, project, selected, options = {}) {
   }
   let handle = null;
   const item = selected && project.items.find((i) => i.id === selected);
-  if (item && options.handles !== false) {
+  if (item && !(item.type === "sheet" && item.on) && options.handles !== false) {
     const z =
         item.type === "curtain"
           ? clothSurface(item, graph).max[2]
@@ -942,7 +1081,7 @@ export function drawScene(canvas, project, selected, options = {}) {
       hits.findLast(
         (i) =>
           accept(i.id) &&
-          contains(i.polygon, x, y) &&
+          ((i.edge && nearEdge(i.edge, x, y)) || (contains(i.polygon, x, y) &&
           (!i.cloth ||
             i.cloth.faces.some((f) =>
               contains(
@@ -950,11 +1089,16 @@ export function drawScene(canvas, project, selected, options = {}) {
                 x,
                 y,
               ),
-            )),
+            )))),
       )?.id,
     scale,
     frame: { scale, ox, oy },
   };
+}
+function nearEdge([a, b], x, y) {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(x - a[0] - dx * t, y - a[1] - dy * t) < 7;
 }
 function hull(pts) {
   const sorted = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
