@@ -1,6 +1,7 @@
 import {
   corners,
   defaults,
+  partColors,
   round,
   placementIssue,
   supportGraph,
@@ -14,13 +15,15 @@ import {
   CLASSROOM_WALL_HEIGHT,
   effectNozzle,
   isEffect,
-} from "./model.js?v=20";
+} from "./model.js?v=21";
 import { clothFaces } from "./shape.js?v=13";
-import { interferences, stageWarnings } from "./interference.js?v=20";
+import { interferences, stageWarnings } from "./interference.js?v=21";
 
 const rad = (n) => (n * Math.PI) / 180;
 const TAU = Math.PI * 2;
 const palette = {
+  box: [partColors.box, "#a093bc", "#87789f"],
+  sheet: [partColors.sheet, "#63778d", "#53687f", "#455a72"],
   wood: ["#eac492", "#d1a173", "#bd8b61"],
   trim: ["#e4c5a0", "#af896a", "#a17b5e"],
   metal: ["#819397", "#576c75", "#465e67"],
@@ -28,6 +31,12 @@ const palette = {
   teal: ["#7fa8ab", "#5c898e", "#46787e"],
   tealDark: ["#779da2", "#517c80", "#3d686e"],
 };
+function partPalette(item) {
+  const colors = palette[item.type];
+  if (!item.color || item.color === colors[0]) return colors;
+  const rgb = [1, 3, 5].map((i) => parseInt(item.color.slice(i, i + 2), 16));
+  return colors.map((_, i) => `rgb(${rgb.map((v) => Math.round(v * (1 - 0.13 * i))).join(",")})`);
+}
 function path(ctx, pts, fill, stroke, width = 1) {
   if (!pts.length) return;
   ctx.beginPath();
@@ -273,7 +282,7 @@ function objectDraw(ctx, item, cam, proj, scale) {
     ellipse(ctx, hx, hy - ry * 0.36, rx * 1.01, ry * 0.72, "#47535c");
   }
   if (item.type === "box") {
-    box(0, 0, 0, w, d, h, ["#c0b6db", "#a093bc", "#87789f"]);
+    box(0, 0, 0, w, d, h, partPalette(item));
     return;
   }
   if (isEffect(item.type)) {
@@ -415,7 +424,6 @@ function drawCloth(ctx, paint, layer = "all", warning = false, colors = clothCol
   flush();
   return paint.points;
 }
-const sheetColors = ["#72869b", "#63778d", "#53687f", "#455a72"];
 function paintTape(ctx, mesh, project, scale) {
   for (const segment of mesh.tape ?? []) {
     const points = segment.map((p) => project(...p));
@@ -469,7 +477,7 @@ export function drawThumb(canvas, type, dimensions = defaults[type]) {
   };
   ellipse(ctx, ox, oy + 1, w * 0.27, h * 0.065, "rgba(67,88,105,.09)");
   if (mesh) {
-    drawCloth(ctx, projectCloth(mesh, cam, p), "all", false, type === "sheet" ? sheetColors : clothColors);
+    drawCloth(ctx, projectCloth(mesh, cam, p), "all", false, type === "sheet" ? partPalette(item) : clothColors);
     paintTape(ctx, mesh, p, scale);
   }
   else objectDraw(ctx, item, cam, p, scale);
@@ -907,11 +915,12 @@ export function drawScene(canvas, project, selected, options = {}) {
     else if (item.type === "sheet") {
       const mesh = tapedSheetSurface(item, graph);
       const paint = projectCloth(mesh, cam, project2);
+      const colors = partPalette(item);
       projected.set(item.id, paint);
-      coords = drawCloth(ctx, paint, "all", collisions.members.has(item.id), sheetColors);
+      coords = drawCloth(ctx, paint, "all", collisions.members.has(item.id), colors);
       if (plan && mesh.tape) {
         edge = mesh.rim ? mesh.rim.slice(0, 2).map((p) => project2(...p)) : coords.slice(0, 2);
-        path(ctx, edge, null, sheetColors[1], 3);
+        path(ctx, edge, null, colors[1], 3);
       }
       paintTape(ctx, mesh, project2, scale);
     } else {

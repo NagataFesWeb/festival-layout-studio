@@ -578,6 +578,31 @@ test("custom catalog and world-coordinate notes are preserved and validated", ()
     }),
   );
 });
+test("custom sheet templates and placed colors round-trip with fixed corners", () => {
+  const project = makeProject(false);
+  const part = {
+    id: "backdrop", type: "sheet", name: "背景シート",
+    width: 2, depth: 2.5, height: 0.008, color: "#246baa",
+  };
+  const desk = makeItem("desk", 3, 3);
+  const { width, depth, height } = part;
+  const sheet = makeItem("sheet", 3, 3, {
+    partId: part.id, width, depth, height, color: "#aa2255",
+  });
+  project.parts.push(part);
+  project.items.push(desk, sheet);
+  setSheetPin(sheet, 0, { base: desk.id, side: 0, along: 0.5, height: 1 }, supportGraph(project.items));
+  assert.deepEqual(validateProject(JSON.parse(JSON.stringify(project))), project);
+  assert.equal(totals(project).sheet, 1);
+  assert.equal(totals(project).anchors, 1);
+  const invalid = structuredClone(project);
+  invalid.parts[0].type = "box";
+  invalid.parts[0].height = 0.5;
+  assert.throws(() => validateProject(invalid));
+  invalid.parts[0] = part;
+  invalid.items[1].color = "red";
+  assert.throws(() => validateProject(invalid));
+});
 
 test("rotating an offset upper desk turns its desk stack around the base", () => {
   const base = makeItem("desk", 2, 3, { width: 1.8 });

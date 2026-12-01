@@ -64,6 +64,7 @@ export const defaults = {
   fog: { width: 0.26, depth: 0.35, height: 0.18, pitch: 0, active: true, strength: 70, reach: 3 },
   light: { width: 0.23, depth: 0.23, height: 0.28, pitch: 0, active: true, strength: 85, reach: 5, color: "#70c7ff" },
 };
+export const partColors = { box: "#c0b6db", sheet: "#72869b" };
 export const round = (value) => Math.round(value * 1000) / 1000;
 export function effectNozzle(item, graph) {
   const [dx, dy] = rotate(0, 1, item.angle);
@@ -1886,16 +1887,26 @@ export function validateProject(raw) {
     memosRaw.length > 2000
   )
     fail();
-  const dims = (i) => ({
+  const color = (value) => {
+    if (typeof value !== "string" || !/^#[0-9a-f]{6}$/i.test(value)) fail();
+    return value;
+  };
+  const dims = (i, minHeight = 0.05) => ({
     width: num(i.width, 0.05, 20),
     depth: num(i.depth, 0.05, 20),
-    height: num(i.height, 0.05, 10),
+    height: num(i.height, minHeight, 10),
   });
-  const parts = partsRaw.map((p) => ({
-    id: id(p.id),
-    name: str(p.name, 60),
-    ...dims(p),
-  }));
+  const parts = partsRaw.map((p) => {
+    const type = p.type === undefined ? "box" : choice(p.type, ["box", "sheet"]);
+    return {
+      id: id(p.id),
+      name: str(p.name, 60),
+      ...dims(p, type === "sheet" ? 0.001 : 0.05),
+      ...(p.type !== undefined && { type }),
+      ...(p.color !== undefined && { color: color(p.color) }),
+    };
+  });
+  const templates = new Map(parts.map((part) => [part.id, part]));
   const old = raw.version < 3;
   const items = [];
   const rootIds = raw.items.map((i) => id(i.id));
@@ -1920,10 +1931,13 @@ export function validateProject(raw) {
       pitch: num(i.pitch, 0, 10),
       anchors: num(i.anchors, 0, 500, true),
     };
-    if (type === "box") {
-      if (!parts.some((p) => p.id === i.partId)) fail();
+    if (type === "box" || (type === "sheet" && i.partId !== undefined)) {
+      const part = templates.get(i.partId);
+      if (!part || (part.type ?? "box") !== type) fail();
       item.partId = i.partId;
     }
+    if ((type === "sheet" || type === "box") && i.color !== undefined)
+      item.color = color(i.color);
     items.push(item);
     if (!old) {
       if (i.on !== undefined) item.on = str(i.on, 80);
@@ -1942,8 +1956,7 @@ export function validateProject(raw) {
         item.strength = num(i.strength ?? defaults[type].strength, 0, 100);
         item.reach = num(i.reach ?? defaults[type].reach, 0.3, 20);
         if (type === "light") {
-          item.color = i.color ?? defaults.light.color;
-          if (typeof item.color !== "string" || !/^#[0-9a-f]{6}$/i.test(item.color)) fail();
+          item.color = color(i.color ?? defaults.light.color);
         }
       }
       if (type === "curtain" && i.autoBend === true) item.autoBend = true;

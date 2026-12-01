@@ -28,6 +28,7 @@ import {
   placeCurtainAcross,
   clothSurface,
   defaults,
+  partColors,
   MAX_ITEMS,
   MAX_LEVELS,
   isSupport,
@@ -42,10 +43,10 @@ import {
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=20";
-import { interferences, stageWarnings } from "./interference.js?v=20";
-import { drawScene, drawThumb } from "./drawing.js?v=20";
-import { installGestures } from "./gestures.js?v=20";
+} from "./model.js?v=21";
+import { interferences, stageWarnings } from "./interference.js?v=21";
+import { drawScene, drawThumb } from "./drawing.js?v=21";
+import { installGestures } from "./gestures.js?v=21";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
@@ -80,6 +81,9 @@ const numberField = (label, key, value, min, max, step = "any") =>
   '" step="' +
   step +
   '"></label>';
+const colorField = (label, value) =>
+  '<label class="field">' + label + '<input type="color" name="color" value="' +
+  escape(value) + '"></label>';
 let project = makeProject(),
   selected = null,
   roots = new Set(),
@@ -444,10 +448,12 @@ function partsPanel() {
       })
       .join("") +
     project.parts
-      .map(
-        (p) =>
-          `<button class="part" data-part="${escape(p.id)}"><span class="thumb box"><canvas aria-hidden="true" data-thumb="box" data-template="${escape(p.id)}"></canvas></span><span class="part-copy"><b>${escape(p.name)}</b><small>${format(p.width)} × ${format(p.depth)} × ${format(p.height)} m</small></span>${icon("plus")}</button>`,
-      )
+      .map((p) => {
+        const type = p.type ?? "box";
+        const size = format(p.width) + " × " + format(p.depth) +
+          (type === "sheet" ? " m · テープ留め" : " × " + format(p.height) + " m");
+        return `<button class="part" data-part="${escape(p.id)}"><span class="thumb ${type}"><canvas aria-hidden="true" data-thumb="${type}" data-template="${escape(p.id)}"></canvas></span><span class="part-copy"><b>${escape(p.name)}</b><small>${size}</small></span>${icon("plus")}</button>`;
+      })
       .join("") +
     '</div><button class="new-part" data-action="new-part">' +
     icon("plus") +
@@ -470,8 +476,8 @@ function partsPanel() {
   );
 }
 function partName(item) {
-  return item.type === "box"
-    ? (project.parts.find((p) => p.id === item.partId)?.name ?? names.box)
+  return item.partId
+    ? (project.parts.find((p) => p.id === item.partId)?.name ?? names[item.type])
     : names[item.type];
 }
 function itemName(item) {
@@ -589,6 +595,7 @@ function inspector(i) {
     (cloth
       ? ""
       : f(i.type === "person" ? "身長 (m)" : "高さ (m)", "height", 0.05, 10)) +
+    (partColors[i.type] ? colorField("色", i.color ?? partColors[i.type]) : "") +
     "</div></fieldset>" +
     (sheet ? '<button class="new-part" data-action="fix-sheet">' + icon("magnet") +
       '4点固定を編集</button>' + (i.on || i.pins
@@ -602,7 +609,7 @@ function inspector(i) {
         '</label><div class="fields">' +
         f(i.type === "light" ? "明るさ (%)" : "濃さ (%)", "strength", 0, 100, 1) +
         f("届く距離 (m)", "reach", 0.3, 20) +
-        (i.type === "light" ? '<label class="field">光の色<input type="color" name="color" value="' + escape(i.color) + '"></label>' : "") +
+        (i.type === "light" ? colorField("光の色", i.color) : "") +
         '</div></fieldset>'
       : "") +
     (i.type === "curtain"
@@ -1041,7 +1048,7 @@ $("side-content").addEventListener("click", (e) => {
   }
   if (b.dataset.part) {
     const p = project.parts.find((p) => p.id === b.dataset.part);
-    if (p) addBox(p);
+    if (p) addCustomPart(p);
   }
   if (b.dataset.action === "new-part") customDialog();
   if (b.dataset.select) select(b.dataset.select);
@@ -1404,9 +1411,13 @@ function roomDialog() {
     );
 }
 $("room-settings").onclick = roomDialog;
-function addBox(part, register = false) {
-  const { width, depth, height } = part;
-  add("box", { partId: part.id, width, depth, height }, register ? part : null);
+function addCustomPart(part, register = false) {
+  const { width, depth, height, color, type = "box" } = part;
+  add(
+    type,
+    { partId: part.id, width, depth, height, ...(color && { color }) },
+    register ? part : null,
+  );
 }
 function customDialog() {
   if (project.parts.length >= 100 || project.items.length >= MAX_ITEMS) {
@@ -1415,16 +1426,23 @@ function customDialog() {
   }
   modal(
     "独自パーツを作成",
-    '<p>名前と外寸を入力すると、箱形のパーツをライブラリに登録して会場に1個置きます。</p><div class="fields" id="box-fields"><label class="field wide">パーツ名<input name="name" required maxlength="60" placeholder="例：展示台"></label>' +
+    '<div class="fields"><label class="field wide">種類<select id="custom-part-type"><option value="box">箱形</option><option value="sheet">テープ留めシート</option></select></label>' +
+      '<label class="field wide">パーツ名<input name="name" required maxlength="60" placeholder="例：展示台"></label></div>' +
+      '<fieldset class="fields" id="custom-box-fields">' +
       numberField("幅 (m)", "width", 1, 0.05, 20) +
       numberField("奥行 (m)", "depth", 0.6, 0.05, 20) +
       numberField("高さ (m)", "height", 0.8, 0.05, 10) +
-      "</div>",
+      colorField("色", partColors.box) + '</fieldset>' +
+      '<fieldset class="fields" id="custom-sheet-fields" disabled hidden>' +
+      numberField("幅 (m)", "width", defaults.sheet.width, 0.05, 20) +
+      numberField("長さ (m)", "depth", defaults.sheet.depth, 0.05, 20) +
+      colorField("色", partColors.sheet) + '</fieldset>',
     cancelButton +
       '<button type="submit" class="button primary">登録して配置</button>',
     () => {
-      const inputs = $("box-fields"),
-        name = inputs.querySelector("[name=name]").value.trim();
+      const type = $("custom-part-type").value;
+      const inputs = $("custom-" + type + "-fields");
+      const name = $("dialog-form").elements.namedItem("name").value.trim();
       if (!name) {
         $("dialog-error").textContent = "パーツ名を入力してください。";
         return;
@@ -1435,10 +1453,26 @@ function customDialog() {
           i.valueAsNumber,
         ]),
       );
-      addBox({ id: crypto.randomUUID(), name, ...dims }, true);
+      addCustomPart(
+        {
+          id: crypto.randomUUID(),
+          name,
+          type,
+          height: defaults.sheet.height,
+          ...dims,
+          color: inputs.querySelector('[name="color"]').value,
+        },
+        true,
+      );
       $("dialog").close();
     },
   );
+  $("custom-part-type").onchange = (event) => {
+    for (const type of ["box", "sheet"]) {
+      const fields = $("custom-" + type + "-fields");
+      fields.disabled = fields.hidden = event.target.value !== type;
+    }
+  };
 }
 function tapeDialog() {
   const t = project.tape;
@@ -1496,12 +1530,13 @@ function tapeDialog() {
 $("tape-settings").onclick = tapeDialog;
 $("box-stat").onclick = () => {
   const t = totals(project);
+  t.sheet = project.items.filter((item) => item.type === "sheet" && !item.partId).length;
   const counts = ["lectern", "locker", "curtain", "sheet", "fog", "light"]
     .filter((k) => t[k])
     .map((k) => names[k] + "　" + t[k] + units[k]);
   for (const p of project.parts) {
     const n = project.items.filter((i) => i.partId === p.id).length;
-    if (n) counts.push(escape(p.name) + "　" + n + "個");
+    if (n) counts.push(escape(p.name) + "　" + n + (p.type === "sheet" ? "枚" : "個"));
   }
   modal(
     "備品の使用数",
@@ -1514,7 +1549,7 @@ $("box-stat").onclick = () => {
 $("help").onclick = () =>
   modal(
     "使い方・ショートカット",
-    '<h3>スマホ・マウスの操作</h3><ul class="help-list"><li>立体図の余白をドラッグすると視点が回ります。平面図の余白や手のツールでは画面を移動します。2本指で平行移動と拡大・縮小ができます。</li><li>パーツをタップし、青い回転ハンドルをドラッグして向きを変えます。ハンドルを押すと90°回転します。</li><li>机・椅子を別の机・椅子に重ね、緑色の枠が出たら指を離します。離した位置に載るので、長い天板の左右に分けて置けます。積んだ机はどの段を回しても組全体が回ります。机を長押しすると一組をまとめて選べます。上の物をドラッグすれば個別に取り出せます。下の家具を動かすと、その上の物も一緒に動きます。</li><li>配置済みの暗幕を選び、「複数選択」で掛け先の机を選んで「暗幕を渡す」を押すと、その暗幕を元の幅と長さで掛け直せます。「コピー」やドラッグで選んだ積み重ねを一括操作できます。</li><li>暗幕を天板にドラッグすると、その家具に掛かります。家具の編集欄にある「暗幕を掛ける」でも追加できます。L字の並びには、掛け先を「複数選択」して「暗幕を渡す」を使います。</li><li>赤い破線は物体の干渉を示します。「干渉」を押すと相手の名前が分かります。</li><li>平面図の「メモ」で手書きできます。消しゴムは触れた線を消します。</li><li>「独自パーツを作成」で名前と箱の寸法を登録します。同じパーツはライブラリから追加できます。</li><li>画面下の「固定テープ」で机・椅子を積むごとの使用量を決めます。机3段なら上に載せた机2台分です。</li><li>会場設定で実寸と区画を入力できます。「保存」と「読み込み」でメモを含む配置を共有できます。</li></ul><h3>キーボード</h3><div class="help-keys"><kbd>V / H</kbd>選択 / 画面移動<kbd>R</kbd>選択パーツを90°回転<kbd>矢印</kbd>選択パーツを10 cm移動<kbd>Delete</kbd>選択パーツを削除<kbd>Ctrl / ⌘ + Z</kbd>元に戻す<kbd>ホイール</kbd>拡大・縮小</div>',
+    '<h3>スマホ・マウスの操作</h3><ul class="help-list"><li>立体図の余白をドラッグすると視点が回ります。平面図の余白や手のツールでは画面を移動します。2本指で平行移動と拡大・縮小ができます。</li><li>パーツをタップし、青い回転ハンドルをドラッグして向きを変えます。ハンドルを押すと90°回転します。</li><li>机・椅子を別の机・椅子に重ね、緑色の枠が出たら指を離します。離した位置に載るので、長い天板の左右に分けて置けます。積んだ机はどの段を回しても組全体が回ります。机を長押しすると一組をまとめて選べます。上の物をドラッグすれば個別に取り出せます。下の家具を動かすと、その上の物も一緒に動きます。</li><li>配置済みの暗幕を選び、「複数選択」で掛け先の机を選んで「暗幕を渡す」を押すと、その暗幕を元の幅と長さで掛け直せます。「コピー」やドラッグで選んだ積み重ねを一括操作できます。</li><li>暗幕を天板にドラッグすると、その家具に掛かります。家具の編集欄にある「暗幕を掛ける」でも追加できます。L字の並びには、掛け先を「複数選択」して「暗幕を渡す」を使います。</li><li>赤い破線は物体の干渉を示します。「干渉」を押すと相手の名前が分かります。</li><li>平面図の「メモ」で手書きできます。消しゴムは触れた線を消します。</li><li>「独自パーツを作成」で箱形やテープ留めシートの名前・寸法・色を登録します。同じパーツはライブラリから追加できます。</li><li>画面下の「固定テープ」で机・椅子を積むごとの使用量を決めます。机3段なら上に載せた机2台分です。</li><li>会場設定で実寸と区画を入力できます。「保存」と「読み込み」でメモを含む配置を共有できます。</li></ul><h3>キーボード</h3><div class="help-keys"><kbd>V / H</kbd>選択 / 画面移動<kbd>R</kbd>選択パーツを90°回転<kbd>矢印</kbd>選択パーツを10 cm移動<kbd>Delete</kbd>選択パーツを削除<kbd>Ctrl / ⌘ + Z</kbd>元に戻す<kbd>ホイール</kbd>拡大・縮小</div>',
     '<button type="button" class="button primary" data-close>閉じる</button>',
   );
 function exportFile() {
