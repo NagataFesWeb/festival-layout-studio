@@ -14,6 +14,7 @@ import {
   clothSurface,
   rimHeight,
   curtainAcross,
+  placeCurtainAcross,
   seatOn,
   stackRoot,
   rotationRoot,
@@ -526,6 +527,38 @@ test("rotating an offset upper desk turns its desk stack around the base", () =>
   assert.deepEqual([adjacent.x, adjacent.y, adjacent.angle], [3, 3, 0]);
 });
 
+test("an existing curtain keeps its dimensions when moved onto an L-shaped row or back to a straight row", () => {
+  const desks = [[3, 3], [4, 3], [4, 4], [5, 3]].map(([x, y]) =>
+    makeItem("desk", x, y),
+  );
+  const source = makeItem("desk", 1, 1);
+  const cloth = makeItem("curtain", 1, 1, {
+    on: source.id,
+    width: 2.1,
+    depth: 3.4,
+  });
+  const items = [source, ...desks, cloth];
+  function move(indexes) {
+    const roots = indexes.map((i) => desks[i].id);
+    const fitted = placeCurtainAcross(cloth, supportGraph(items), roots);
+    assert.ok(fitted.coversAll);
+    Object.assign(cloth, fitted.placement);
+    const result = clothSurface(cloth, supportGraph(items));
+    assert.deepEqual(new Set(result.contacts), new Set(roots));
+    assert.deepEqual([cloth.width, cloth.depth, items.length], [2.1, 3.4, 6]);
+  }
+  move([0, 1, 2]);
+  assert.equal(cloth.bendAngle, 90);
+  move([0, 1, 3]);
+  assert.equal(cloth.bendAngle, undefined);
+  const short = placeCurtainAcross(
+    { ...cloth, depth: 0.1 },
+    supportGraph(items),
+    desks.slice(0, 3).map((i) => i.id),
+  );
+  assert.equal(short.coversAll, false);
+  assert.equal(short.placement.on, desks[1].id);
+});
 test("a selected L-shaped row hangs from both arms even if stack heights differ", () => {
   for (const dy of [-1, 1]) {
     const units = [],

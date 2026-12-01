@@ -1323,6 +1323,39 @@ export function curtainAcross(graph, roots) {
   cloth.depth = Math.min(20, fittedCurtainLength(cloth, tops, graph));
   return cloth;
 }
+export function placeCurtainAcross(cloth, graph, roots) {
+  const fitted = curtainAcross(graph, roots);
+  if (!fitted) return null;
+  const placement = {
+    x: fitted.x,
+    y: fitted.y,
+    angle: fitted.angle,
+    on: fitted.on,
+    supportRows: fitted.supportRows,
+    autoBend: fitted.autoBend,
+    bendAngle: fitted.bendAngle,
+    bendAt: fitted.bendAt,
+  };
+  if (fitted.bendAngle) {
+    // Keep the fold above the corner even when the actual cloth is shorter.
+    const pivot = fitted.depth * (fitted.bendAt / 100 - 0.5);
+    const bendAt = Math.max(10, Math.min(90, 50 + (100 * pivot) / cloth.depth));
+    const offset = pivot - cloth.depth * (bendAt / 100 - 0.5);
+    const [dx, dy] = rotate(0, offset, fitted.angle);
+    placement.x = round(fitted.x + dx);
+    placement.y = round(fitted.y + dy);
+    placement.bendAt = round(bendAt);
+  }
+  const { contacts } = resolveCloth({ ...cloth, ...placement }, graph);
+  const reached = contacts.filter((id) => graph.levels.get(id).depth < MAX_LEVELS);
+  if (!reached.length) return null;
+  if (!reached.includes(placement.on)) placement.on = reached[0];
+  const covered = new Set(contacts.map((id) => stackRoot(graph, id).id));
+  return {
+    placement,
+    coversAll: fitted.supportRows.every((id) => covered.has(id)),
+  };
+}
 export const makeItem = (type, x, y, extras = {}) => ({
   id: crypto.randomUUID(),
   type,

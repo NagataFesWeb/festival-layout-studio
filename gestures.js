@@ -14,7 +14,7 @@ import {
   MAX_LEVELS,
   MAX_INK_POINTS,
   round,
-} from "./model.js?v=15";
+} from "./model.js?v=16";
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -95,7 +95,10 @@ export function installGestures(ui) {
     canvas.focus({ preventScroll: true });
     const onHandle = e.currentTarget === handle,
       modPan = e.button === 1 || e.shiftKey;
-    const id = geometry.hit(...pt);
+    const id =
+      tool === "multi" && selected
+        ? geometry.hit(...pt, (id) => id !== selected) ?? geometry.hit(...pt)
+        : geometry.hit(...pt);
     let mode;
     if (onHandle) mode = "rotate";
     else if (modPan || tool === "pan") mode = "pan";
@@ -456,13 +459,17 @@ export function installGestures(ui) {
     }
     if (g.clearOnTap && !g.moved) ui.select(null);
     if (g.mode === "stackMove" && !g.moved && !g.longPressed) {
-      const next = new Set(ui.state().roots);
-      const remove = g.roots.every((id) => next.has(id));
-      for (const id of g.roots) {
-        if (remove) next.delete(id);
-        else next.add(id);
+      if (g.geometry.graph.byId.get(g.id)?.type === "curtain") {
+        ui.select(g.id);
+      } else {
+        const next = new Set(ui.state().roots);
+        const remove = g.roots.every((id) => next.has(id));
+        for (const id of g.roots) {
+          if (remove) next.delete(id);
+          else next.add(id);
+        }
+        ui.group(next);
       }
-      ui.group(next);
     } else if (g.mode === "marquee") {
       const ids = g.moved ? g.geometry.inRect(g.start, g.last) : [];
       const roots = g.moved ? new Set(ui.state().roots) : new Set();
