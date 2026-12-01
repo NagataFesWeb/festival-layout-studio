@@ -10,7 +10,7 @@
     />
     <title>FesPlan | 文化祭レイアウトCAD</title>
     <link rel="icon" href="mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="style.css?v=12" />
+    <link rel="stylesheet" href="style.css?v=13" />
   </head>
   <body>
     <a class="skip" href="#scene">配置図へ移動</a>
@@ -237,6 +237,23 @@
             aria-live="polite"
             hidden
           ></button>
+          <div
+            id="part-actions"
+            class="floating part-actions"
+            role="group"
+            aria-label="選択したパーツの操作"
+            hidden
+          >
+            <button type="button" id="part-rotate" title="パーツを90度回転 (R)">
+              <i data-icon="rotate-cw"></i>90°回転
+            </button>
+            <button type="button" id="part-duplicate">
+              <i data-icon="copy"></i><span>複製</span>
+            </button>
+            <button type="button" id="part-delete" class="danger">
+              <i data-icon="trash-2"></i><span>削除</span>
+            </button>
+          </div>
           <div id="toast" role="status" aria-live="polite"></div>
         </section>
         <section class="inventory" aria-label="使用数">
@@ -314,6 +331,6 @@
         <div class="dialog-foot" id="dialog-foot"></div>
       </form>
     </dialog>
-    <script type="module" src="app.js?v=16"></script>
+    <script type="module" src="app.js?v=17"></script>
   </body>
 </html>

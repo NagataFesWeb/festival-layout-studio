@@ -310,6 +310,19 @@ function renderMain() {
     ? "編集"
     : "パーツ";
   const graph = supportGraph(project.items);
+  const item = graph.byId.get(selected);
+  $("part-actions").hidden = tool !== "select" || !item;
+  if (!$("part-actions").hidden) {
+    const stacked =
+      graph.children.has(selected) &&
+      stackMotion(graph, assembly(graph, item), selected).poses.length > 1;
+    $("part-duplicate").querySelector("span").textContent = stacked
+      ? "一括複製"
+      : "複製";
+    $("part-delete").querySelector("span").textContent = stacked
+      ? "一括削除"
+      : "削除";
+  }
   const multi = tool === "multi";
   if (!multi) roots.clear();
   const poses = selectedStacks(graph, roots);
@@ -801,6 +814,10 @@ function remove() {
       selected = null;
     });
 }
+function duplicateItem() {
+  const item = getSelected();
+  if (item) add(item.type, item);
+}
 function rotateSelection(graph, item, degrees) {
   const root = rotationRoot(graph, item);
   setPose(
@@ -911,11 +928,9 @@ $("side-content").addEventListener("click", (e) => {
     case "delete":
       remove();
       break;
-    case "duplicate": {
-      const i = getSelected();
-      if (i) add(i.type, i);
+    case "duplicate":
+      duplicateItem();
       break;
-    }
   }
 });
 $("side-content").addEventListener("change", (e) => {
@@ -990,6 +1005,13 @@ $("group-tool").onclick = () =>
   changeTool(tool === "multi" ? "select" : "multi");
 $("group-copy").onclick = copyGroup;
 $("group-drape").onclick = drapeGroup;
+$("part-rotate").onclick = rotateItem;
+$("part-duplicate").onclick = duplicateItem;
+$("part-delete").onclick = () => {
+  remove();
+  $("undo").focus({ preventScroll: true });
+  tell("削除しました。「元に戻す」で復元できます");
+};
 $("zoom-in").onclick = () => zoom(1.2);
 $("zoom-out").onclick = () => zoom(1 / 1.2);
 $("issue-chip").onclick = () => {
