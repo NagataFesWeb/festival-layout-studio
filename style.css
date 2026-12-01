@@ -20,9 +20,24 @@
 * {
   box-sizing: border-box;
 }
+html,
 body {
-  margin: 0;
+  height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
+}
+body {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  margin: 0;
+}
+input,
+textarea,
+[contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
 }
 button,
 input,
