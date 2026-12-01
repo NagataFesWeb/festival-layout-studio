@@ -1,6 +1,6 @@
-import { clothSurface } from "./model.js?v=11";
+import { clothSurface } from "./model.js?v=13";
 
-import { body, clothFaces, nearby, faceThroughBox } from "./shape.js?v=11";
+import { body, clothFaces, nearby, faceThroughBox } from "./shape.js?v=13";
 
 // Surface contact is allowed. Ignore penetration up to one millimetre to
 // accommodate the millimetre rounding used by the placement editor.

@@ -25,6 +25,7 @@ import {
   keepSharedCloths,
   copyStacks,
   curtainAcross,
+  fitDroppedCurtain,
   clothSurface,
   defaults,
   MAX_ITEMS,
@@ -33,14 +34,14 @@ import {
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=11";
-import { interferences } from "./interference.js?v=11";
-import { drawScene, drawThumb } from "./drawing.js?v=11";
-import { installGestures } from "./gestures.js?v=11";
+} from "./model.js?v=13";
+import { interferences } from "./interference.js?v=13";
+import { drawScene, drawThumb } from "./drawing.js?v=13";
+import { installGestures } from "./gestures.js?v=13";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
-  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=11#' +
+  '<svg class="icon" aria-hidden="true"><use href="icons.svg?v=13#' +
   name +
   '"></use></svg>';
 for (const el of document.querySelectorAll("[data-icon]"))
@@ -831,6 +832,7 @@ $("side-content").addEventListener("click", (e) => {
   else if (b.dataset.add) add(b.dataset.add);
   if (b.dataset.bend !== undefined && getSelected()?.type === "curtain")
     update(() => {
+      delete getSelected().autoBend;
       getSelected().bendAngle = Number(b.dataset.bend);
     });
   if (b.dataset.action === "refit-curtain") {
@@ -848,6 +850,9 @@ $("side-content").addEventListener("click", (e) => {
       if (fitted) {
         update(() =>
           Object.assign(cloth, {
+            bendAngle: undefined,
+            bendAt: undefined,
+            autoBend: undefined,
             ...fitted,
             id: cloth.id,
             anchors: cloth.anchors,
@@ -870,6 +875,7 @@ $("side-content").addEventListener("click", (e) => {
         supportRows: [stackRoot(supportGraph(project.items), base.id).id],
         angle: base.angle,
       });
+      fitDroppedCurtain(cloth, supportGraph(project.items));
       update(() => {
         project.items.push(cloth);
         selected = cloth.id;
@@ -926,6 +932,7 @@ $("side-content").addEventListener("change", (e) => {
   } else {
     if (el.name === "height" && i.type === "desk" && i.pitch === i.height)
       i.pitch = value;
+    if (el.name === "bendAngle" || el.name === "bendAt") delete i.autoBend;
     i[el.name] = value;
     if (["width", "depth"].includes(el.name)) {
       correctMounted(graph, i, false);

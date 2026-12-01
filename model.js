@@ -1,4 +1,4 @@
-import { body, extent, nearby, wrapOnBox } from "./shape.js?v=11";
+import { body, extent, nearby, wrapOnBox } from "./shape.js?v=13";
 
 export const KEY = "fesplan.project.v3";
 export const OLD_KEYS = ["fesplan.project.v2", "fesplan.project.v1"];
@@ -1137,6 +1137,115 @@ function resolveCloth(cloth, graph, contactsOnly) {
   savedSurfaces.set(cloth, { signature, mesh: result });
   return result;
 }
+// Fit two straight runs through the tabletop centres. A substantially offset
+// corner and narrow runs distinguish a turn from jitter or a block of desks.
+function fittedCorner(graph, tops, sheet) {
+  if (tops.length < 3 || tops.length > 64) return null;
+  const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  let start,
+    end,
+    longest = 0;
+  for (let i = 0; i < tops.length; i++)
+    for (const b of tops.slice(i + 1)) {
+      const span = distance(tops[i], b);
+      if (span > longest) {
+        longest = span;
+        start = tops[i];
+        end = b;
+      }
+    }
+  if (!longest) return null;
+  const side = (p) =>
+    Math.abs(
+      (p.x - start.x) * (end.y - start.y) - (p.y - start.y) * (end.x - start.x),
+    ) / longest;
+  const joint = tops.reduce((a, b) => (side(a) >= side(b) ? a : b));
+  if (side(joint) < Math.max(0.18, longest * 0.09)) return null;
+  const heading = (a, b) => (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
+  const direction = heading(start, joint),
+    turn = normalizeAngle(heading(joint, end) - direction + 180) - 180;
+  if (Math.abs(turn) < 23 || Math.abs(turn) > 92) return null;
+  const bendAngle = round(Math.max(-90, Math.min(90, turn)));
+  const angle = normalizeAngle(direction - 90);
+  let lo = 0,
+    hi = 0,
+    halfWidth = 0;
+  for (const p of tops) {
+    const [x, y] = rotate(p.x - joint.x, p.y - joint.y, -angle);
+    const [u, v] = rotate(x, y, -bendAngle);
+    const first =
+      Math.hypot(x, Math.max(0, y)) <= Math.hypot(u, Math.min(0, v));
+    if (
+      (first ? Math.hypot(x, Math.max(0, y)) : Math.hypot(u, Math.min(0, v))) >
+      Math.min(p.width, p.depth) * 0.42
+    )
+      return null;
+    for (const [px, py] of corners(p)) {
+      const [a, b] = rotate(
+        px - joint.x,
+        py - joint.y,
+        -angle - (first ? 0 : bendAngle),
+      );
+      lo = Math.min(lo, b);
+      hi = Math.max(hi, b);
+      halfWidth = Math.max(halfWidth, Math.abs(a));
+    }
+  }
+  const depth = sheet?.depth ?? Math.ceil((hi - lo + 0.01) * 100) / 100;
+  const width =
+    sheet?.width ??
+    Math.ceil(
+      200 *
+        (halfWidth +
+          Math.max(...tops.map((p) => graph.levels.get(p.id).z + p.height))),
+    ) / 100;
+  if (
+    depth > 20 ||
+    width > 20 ||
+    hi - lo > depth + 0.001 ||
+    halfWidth * 2 > width + 0.001
+  )
+    return null;
+  const mid = (lo + hi) / 2,
+    bendAt = round(50 - (100 * mid) / depth);
+  if (bendAt < 10 || bendAt > 90) return null;
+  const [dx, dy] = rotate(0, mid, angle);
+  return {
+    x: round(joint.x + dx),
+    y: round(joint.y + dy),
+    angle,
+    bendAngle,
+    bendAt,
+    width,
+    depth,
+    autoBend: true,
+    supportRows: [...new Set(tops.map((p) => stackRoot(graph, p.id).id))],
+  };
+}
+export function fitDroppedCurtain(cloth, graph) {
+  if (
+    cloth.type !== "curtain" ||
+    (!cloth.autoBend && cloth.bendAngle !== undefined)
+  )
+    return;
+  if (cloth.autoBend) {
+    delete cloth.bendAngle;
+    delete cloth.bendAt;
+    delete cloth.supportRows;
+    delete cloth.autoBend;
+  }
+  const anchor = graph.byId.get(cloth.on);
+  if (anchor?.type !== "desk") return;
+  const tops = [...graph.curtainTops]
+    .map((id) => graph.byId.get(id))
+    .filter(
+      (p) =>
+        p.type === "desk" &&
+        Math.hypot(p.x - cloth.x, p.y - cloth.y) <= cloth.depth / 2 + 0.001,
+    );
+  const fit = fittedCorner(graph, tops, cloth);
+  if (fit && tops.includes(anchor)) Object.assign(cloth, fit);
+}
 // Orient the length along the selected supports and size a single sheet so
 // the long sides of the row can hang to the floor. All dimensions stay editable.
 export function curtainAcross(graph, roots) {
@@ -1153,6 +1262,12 @@ export function curtainAcross(graph, roots) {
   }
   const anchors = tops.filter((i) => graph.levels.get(i.id).depth < MAX_LEVELS);
   if (!anchors.length) return null;
+  const corner = fittedCorner(graph, tops);
+  if (corner)
+    return makeItem("curtain", corner.x, corner.y, {
+      ...corner,
+      on: anchors[0].id,
+    });
   const mean = (key) => tops.reduce((v, i) => v + i[key], 0) / tops.length,
     mx = mean("x"),
     my = mean("y");
@@ -1555,6 +1670,7 @@ export function validateProject(raw) {
     items.push(item);
     if (!old) {
       if (i.on !== undefined) item.on = str(i.on, 80);
+      if (type === "curtain" && i.autoBend === true) item.autoBend = true;
       if (type === "curtain" && i.bendAngle !== undefined)
         item.bendAngle = num(i.bendAngle, -90, 90);
       if (type === "curtain" && i.bendAt !== undefined)

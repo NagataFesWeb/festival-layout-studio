@@ -12,6 +12,7 @@ import {
   supportPoint,
   clothSurface,
   clothDropContacts,
+  fitDroppedCurtain,
   rimHeight,
   curtainAcross,
   seatOn,
@@ -480,4 +481,44 @@ test("rotating an offset upper desk turns its desk stack around the base", () =>
     assert.deepEqual([item.x, item.y, item.angle], [2, 3.45, 90]);
   }
   assert.deepEqual([adjacent.x, adjacent.y, adjacent.angle], [3, 3, 0]);
+});
+
+test("dropped and group curtains turn at the tops of three stacks", () => {
+  for (const dy of [-1, 1]) {
+    const units = [],
+      roots = [],
+      tops = [];
+    for (const [x, y] of [
+      [2, 2],
+      [3, 2],
+      [3, 2 + dy],
+    ]) {
+      let on;
+      for (let n = 0; n < 3; n++) {
+        const desk = makeItem("desk", x, y, on ? { on } : {});
+        units.push(desk);
+        if (!on) roots.push(desk.id);
+        on = desk.id;
+      }
+      tops.push(on);
+    }
+    const graph = supportGraph(units);
+    const cloth = makeItem("curtain", 3, 2, { on: tops[1] });
+    fitDroppedCurtain(cloth, graph);
+    assert.deepEqual([cloth.width, cloth.depth], [1.8, 3]);
+    for (const sheet of [cloth, curtainAcross(graph, roots)]) {
+      assert.equal(sheet.bendAngle, 90 * dy);
+      assert.deepEqual(
+        new Set(clothSurface(sheet, graph).contacts),
+        new Set(tops),
+      );
+    }
+    const moving = units.slice(-3);
+    moving.forEach((p) => {
+      p.x = 4;
+      p.y = 2;
+    });
+    fitDroppedCurtain(cloth, supportGraph(units));
+    assert.equal(cloth.bendAngle, undefined);
+  }
 });

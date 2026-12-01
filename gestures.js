@@ -10,12 +10,13 @@ import {
   stackRoot,
   rotationRoot,
   stacksAt,
+  fitDroppedCurtain,
   clothDropContacts,
   normalizeAngle,
   MAX_LEVELS,
   MAX_INK_POINTS,
   round,
-} from "./model.js?v=11";
+} from "./model.js?v=13";
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -469,6 +470,8 @@ export function installGestures(ui) {
     if (g.pointer !== e.pointerId) return;
     const { project } = ui.state(),
       before = g.before;
+    if (g.mode === "move" && g.moved)
+      fitDroppedCurtain(g.poses[0].item, g.geometry.graph);
     if (g.mode === "rotate" && !g.moved) {
       keepSharedCloths(g.motion);
       const item = project.items.find((i) => i.id === g.id);
