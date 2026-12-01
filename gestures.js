@@ -17,7 +17,7 @@ import {
   MAX_LEVELS,
   MAX_INK_POINTS,
   round,
-} from "./model.js?v=18";
+} from "./model.js?v=19";
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -108,7 +108,9 @@ export function installGestures(ui) {
     else if (e.button === 2)
       mode = project.view.mode === "3d" ? "orbit" : "pan";
     else if (tool === "pen" || tool === "erase") mode = tool;
+    else if (tool === "fix-sheet") mode = "fixSheet";
     else if (tool === "multi") mode = id ? "stackMove" : "marquee";
+    else if (id && geometry.graph.byId.get(id)?.pins) mode = "pinnedSheet";
     else if (id) mode = "move";
     else mode = project.view.mode === "3d" ? "orbit" : "pan";
     g = {
@@ -129,7 +131,8 @@ export function installGestures(ui) {
       ["move", "rotate", "pen", "erase", "marquee", "stackMove"].includes(mode)
     )
       g.fixedFrame = geometry.frame;
-    if (mode === "stackMove") {
+    if (mode === "pinnedSheet") ui.select(id);
+    else if (mode === "stackMove") {
       g.roots = stacksAt(geometry.graph, id);
       g.previousRoots = new Set(ui.state().roots);
       g.worldStart = geometry.world(...pt);
@@ -374,6 +377,11 @@ export function installGestures(ui) {
       dy = pt[1] - g.start[1];
     if (g.motion) keepSharedCloths(g.motion);
     switch (g.mode) {
+      case "pinnedSheet":
+        ui.label("固定点を変更するには「4点固定」を押してください");
+        break;
+      case "fixSheet":
+        break;
       case "stackMove": {
         if (!g.poses) {
           const { roots } = ui.state();
@@ -445,6 +453,12 @@ export function installGestures(ui) {
     if (g.pointer !== e.pointerId) return;
     const { project } = ui.state(),
       before = g.before;
+    if (g.mode === "fixSheet") {
+      const { geometry, moved, start } = g;
+      finish();
+      if (!moved) ui.fixSheet(geometry, start);
+      return;
+    }
     if (g.mode === "rotate" && !g.moved) {
       keepSharedCloths(g.motion);
       const item = project.items.find((i) => i.id === g.id);

@@ -600,6 +600,55 @@ main {
   background: #fce2df;
   color: #94242e;
 }
+.sheet-fix-tools {
+  top: 65px;
+  left: 19px;
+  width: max-content;
+  max-width: calc(100% - 20px);
+  padding: 7px;
+}
+.sheet-fix-tools p {
+  margin: 2px 4px 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.sheet-fix-tools #sheet-fix-warning {
+  color: #94242e;
+}
+.sheet-fix-corners,
+.sheet-fix-actions {
+  display: flex;
+  gap: 3px;
+}
+.sheet-fix-tools button {
+  min-height: 38px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sheet-fix-tools button:hover,
+.sheet-fix-tools button[aria-pressed="true"],
+#sheet-fix-done {
+  background: var(--wash);
+  color: var(--primary);
+}
+#sheet-fix-done { margin-left: auto; }
+.pin-state {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 4px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+.pin-state.set { background: currentColor; }
+@media (max-width: 760px), (pointer: coarse) and (max-height: 550px) {
+  .sheet-fix-tools { left: 10px; }
+  .sheet-fix-tools button { min-height: 44px; }
+  .part-actions button { padding-inline: 7px; }
+}
 #scene.dragging ~ .part-actions {
   visibility: hidden;
 }

@@ -1,16 +1,20 @@
 import {
   corners,
   defaults,
+  round,
   placementIssue,
   supportGraph,
   stackRoot,
   rotationRoot,
   clothSurface,
   tapedSheetSurface,
+  sheetPinPoint,
+  canTapeTo,
+  nearestSheetSide,
   isEffect,
-} from "./model.js?v=18";
+} from "./model.js?v=19";
 import { clothFaces } from "./shape.js?v=13";
-import { interferences } from "./interference.js?v=18";
+import { interferences } from "./interference.js?v=19";
 
 const rad = (n) => (n * Math.PI) / 180;
 const TAU = Math.PI * 2;
@@ -486,6 +490,7 @@ const geometryFields = [
   "bendAngle",
   "bendAt",
   "side",
+  "pins",
 ];
 function sceneGraph(items) {
   const cached = sceneCache.get(items);
@@ -843,6 +848,14 @@ export function drawScene(canvas, project, selected, options = {}) {
     map.get(n).push(item);
   }
   for (const item of ordered) {
+    if (item.type === "sheet" && item.pins) {
+      const indices = item.pins.filter(Boolean).map((pin) => positions.get(pin.base)).filter(Number.isInteger);
+      if (indices.length) {
+        scheduled.add(item.id);
+        schedule(late, Math.max(...indices), item);
+      }
+      continue;
+    }
     if (item.type !== "curtain" || !item.on) continue;
     const supports = clothSurface(item, graph).beneath;
     const indices = supports.map((id) => positions.get(id));
@@ -857,6 +870,7 @@ export function drawScene(canvas, project, selected, options = {}) {
   }
   if (!plan)
     for (const item of graph.roots) {
+      if (item.pins) continue;
       ctx.save();
       ctx.shadowBlur = Math.min(7, scale * 0.055);
       ctx.shadowColor = "rgba(53,67,71,.19)";
@@ -895,7 +909,7 @@ export function drawScene(canvas, project, selected, options = {}) {
       projected.set(item.id, paint);
       coords = drawCloth(ctx, paint, "all", collisions.members.has(item.id), sheetColors);
       if (plan && mesh.tape) {
-        edge = coords.slice(0, 2);
+        edge = mesh.rim ? mesh.rim.slice(0, 2).map((p) => project2(...p)) : coords.slice(0, 2);
         path(ctx, edge, null, sheetColors[1], 3);
       }
       paintTape(ctx, mesh, project2, scale);
@@ -944,7 +958,7 @@ export function drawScene(canvas, project, selected, options = {}) {
     }
   }
   for (const item of ordered)
-    if ((item.type === "curtain" || item.type === "sheet") && !item.on) {
+    if ((item.type === "curtain" || item.type === "sheet") && !item.on && !scheduled.has(item.id)) {
       floorSheets.add(item.id);
       drawItem(item);
     }
@@ -1017,7 +1031,17 @@ export function drawScene(canvas, project, selected, options = {}) {
   }
   let handle = null;
   const item = selected && project.items.find((i) => i.id === selected);
-  if (item && !(item.type === "sheet" && item.on) && options.handles !== false) {
+  if (item?.pins) {
+    const { fixed } = tapedSheetSurface(item, graph);
+    for (const [index, pin] of (fixed ?? []).entries()) {
+      if (!pin) continue;
+      const p = project2(...pin);
+      const active = index === options.tapeCorner;
+      ellipse(ctx, ...p, 5.5, 5.5, active ? "#2461c9" : "#aa7625");
+      ellipse(ctx, ...p, 2.6, 2.6, "#fff4cb");
+    }
+  }
+  if (item && !(item.type === "sheet" && (item.on || item.pins)) && options.handles !== false) {
     const z =
         item.type === "curtain"
           ? clothSurface(item, graph).max[2]
@@ -1076,6 +1100,37 @@ export function drawScene(canvas, project, selected, options = {}) {
     },
     surface: (x, y, accept) =>
       hits.findLast((i) => accept(i.id) && contains(i.top, x, y))?.id,
+    sheetPin: (x, y, index) => {
+      for (const hit of [...hits].reverse()) {
+        const base = graph.byId.get(hit.id);
+        if (!canTapeTo(base.type)) continue;
+        const at = (side, along, height) =>
+          project2(...sheetPinPoint({ base: base.id, side, along, height }, graph));
+        if (!plan && !contains(hit.top, x, y)) {
+          for (const side of [0, 1, 2, 3]) {
+            const a = at(side, 0, 0), b = at(side, 1, 0);
+            const d = at(side, 0, 1), c = at(side, 1, 1);
+            const facing = cam.depth(-Math.sin(rad(base.angle + side * 90)), Math.cos(rad(base.angle + side * 90)));
+            if (facing <= 0 || Math.abs(b[0] - a[0]) < 0.01 || !contains([a, b, c, d], x, y)) continue;
+            const u = (x - a[0]) / (b[0] - a[0]);
+            const z = (y - a[1] - u * (b[1] - a[1])) / (d[1] - a[1]);
+            return {
+              base: base.id,
+              side,
+              along: round(Math.max(0, Math.min(1, u))),
+              height: round(Math.max(0, Math.min(1, z))),
+            };
+          }
+        }
+        if (!contains(hit.top, x, y)) continue;
+        const top = graph.levels.get(base.id).z + base.height;
+        const side = nearestSheetSide(base, ...world(x, y, top));
+        const a = at(side, 0, 1), b = at(side, 1, 1);
+        const u = edgePosition(a, b, x, y);
+        return { base: base.id, side, along: round(u), height: plan && index >= 2 ? 0.08 : 1 };
+      }
+      return null;
+    },
     graph,
     hit: (x, y, accept = () => true) =>
       hits.findLast(
@@ -1097,8 +1152,12 @@ export function drawScene(canvas, project, selected, options = {}) {
 }
 function nearEdge([a, b], x, y) {
   const dx = b[0] - a[0], dy = b[1] - a[1];
-  const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+  const t = edgePosition(a, b, x, y);
   return Math.hypot(x - a[0] - dx * t, y - a[1] - dy * t) < 7;
+}
+function edgePosition(a, b, x, y) {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  return Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)));
 }
 function hull(pts) {
   const sorted = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]);

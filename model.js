@@ -214,6 +214,13 @@ export function copyStacks(poses, dx, dy) {
   const copies = poses.map((p) => {
     const item = { ...p.item, id: ids.get(p.item.id) };
     remapCurtainRows(item, ids);
+    if (item.pins) {
+      const pins = item.pins.map((pin) =>
+        pin && ids.has(pin.base) ? { ...pin, base: ids.get(pin.base) } : null,
+      );
+      if (pins.some(Boolean)) item.pins = pins;
+      else delete item.pins;
+    }
     if (ids.has(item.on)) item.on = ids.get(item.on);
     else delete item.on;
     return { ...p, item };
@@ -859,6 +866,7 @@ function floorSheet(cloth) {
 }
 
 export const sheetSides = ["手前", "左", "奥", "右"];
+export const sheetCorners = ["左上", "右上", "左下", "右下"];
 export function tapedSheetPose(sheet, base, side = sheet.side ?? 0) {
   const distance = (side % 2 ? base.width : base.depth) / 2;
   const angle = normalizeAngle(base.angle + 90 * side);
@@ -866,6 +874,7 @@ export function tapedSheetPose(sheet, base, side = sheet.side ?? 0) {
   return { x: round(base.x + dx), y: round(base.y + dy), angle, side };
 }
 export function tapeSheet(sheet, base, side) {
+  delete sheet.pins;
   Object.assign(sheet, tapedSheetPose(sheet, base, side), { on: base.id });
 }
 export function nearestSheetSide(base, x, y) {
@@ -874,9 +883,127 @@ export function nearestSheetSide(base, x, y) {
     base.depth / 2 + v, base.width / 2 - u];
   return distances.indexOf(Math.min(...distances));
 }
+export function sheetPins(sheet) {
+  if (sheet.pins) return sheet.pins;
+  if (!sheet.on) return Array(4).fill(null);
+  const pin = { base: sheet.on, side: sheet.side ?? 0, height: 1 };
+  return [{ ...pin, along: 0.18 }, { ...pin, along: 0.82 }, null, null];
+}
+export function sheetPinPoint(pin, graph) {
+  const base = graph.byId.get(pin?.base);
+  if (!base || !canTapeTo(base.type)) return null;
+  const side = pin.side;
+  const width = side % 2 ? base.depth : base.width;
+  const offset = (side % 2 ? base.width : base.depth) / 2 + 0.008;
+  const [x, y] = rotate(
+    (pin.along - 0.5) * width,
+    offset,
+    base.angle + side * 90,
+  );
+  return [base.x + x, base.y + y, graph.levels.get(base.id).z + pin.height * base.height];
+}
+export function setSheetPin(sheet, index, pin, graph) {
+  const pins = sheetPins(sheet).slice();
+  if (!sheet.pins && sheet.on) {
+    const base = graph.byId.get(sheet.on);
+    const width = sheet.side % 2 ? base.depth : base.width;
+    const offset = Math.min(sheet.width / width, 1) * 0.32;
+    pins[0].along = 0.5 - offset;
+    pins[1].along = 0.5 + offset;
+  }
+  if (!pins.some(Boolean) && pin)
+    sheet.angle = normalizeAngle(graph.byId.get(pin.base).angle + pin.side * 90);
+  pins[index] = pin;
+  delete sheet.on;
+  delete sheet.side;
+  if (pins.some(Boolean)) sheet.pins = pins;
+  else delete sheet.pins;
+  const points = pins.map((p) => sheetPinPoint(p, graph)).filter(Boolean);
+  if (points.length) {
+    const center = (axis) => {
+      const mean = points.reduce((sum, p) => sum + p[axis], 0) / points.length;
+      return round(Math.max(-1000, Math.min(1000, mean)));
+    };
+    sheet.x = center(0);
+    sheet.y = center(1);
+  }
+}
+function pinnedSheetSurface(sheet, graph) {
+  const fixed = sheet.pins.map((pin) => sheetPinPoint(pin, graph));
+  if (!fixed.some(Boolean)) return floorSheet(sheet);
+  const distance = (a, b) => Math.hypot(...a.map((v, axis) => b[axis] - v));
+  let along = rotate(sheet.width, 0, sheet.angle);
+  for (const [a, b] of [[0, 1], [2, 3], [0, 3], [2, 1]]) {
+    if (!fixed[a] || !fixed[b]) continue;
+    const dx = fixed[b][0] - fixed[a][0], dy = fixed[b][1] - fixed[a][1];
+    const span = Math.hypot(dx, dy);
+    if (span < 0.001) continue;
+    along = [dx * sheet.width / span, dy * sheet.width / span];
+    break;
+  }
+  const rim = fixed.map((p, i) => {
+    if (p) return p;
+    const other = fixed[i ^ 1];
+    const opposite = fixed[i ^ 2];
+    const ref = other ?? opposite ?? fixed[i ^ 3];
+    const across = other || !opposite ? (i % 2 ? 1 : -1) : 0;
+    let z = ref[2];
+    if (!other) {
+      const base = graph.byId.get(sheet.pins[opposite ? i ^ 2 : i ^ 3].base);
+      z = i < 2
+        ? Math.min(z + sheet.depth, graph.levels.get(base.id).z + base.height)
+        : Math.max(0, z - sheet.depth);
+    }
+    return [ref[0] + across * along[0], ref[1] + across * along[1], z];
+  });
+  const points = [];
+  const faces = [];
+  const rows = 6;
+  const width = Math.max(distance(rim[0], rim[1]), distance(rim[2], rim[3]));
+  const depth = Math.max(distance(rim[0], rim[2]), distance(rim[1], rim[3]));
+  const diagonal = Math.max(distance(rim[0], rim[3]), distance(rim[1], rim[2]));
+  const sag = Math.min(0.16, Math.max(0, sheet.depth - depth) * 0.22);
+  for (let y = 0; y <= rows; y++) {
+    const v = y / rows;
+    for (let x = 0; x <= rows; x++) {
+      const u = x / rows;
+      const p = rim[0].map(
+        (value, axis) =>
+          (value * (1 - u) + rim[1][axis] * u) * (1 - v) +
+          (rim[2][axis] * (1 - u) + rim[3][axis] * u) * v,
+      );
+      p[2] = Math.max(0, p[2] - sag * Math.sin(u * Math.PI) * Math.sin(v * Math.PI));
+      const k = points.push(p) - 1;
+      if (x && y) faces.push([k - rows - 2, k - rows - 1, k], [k - rows - 2, k, k - 1]);
+    }
+  }
+  const tape = fixed.flatMap((p, i) => {
+    if (!p) return [];
+    const toward = rim[i ^ 2];
+    const length = Math.max(0.05, distance(p, toward));
+    return [[p, p.map((value, axis) => value + (toward[axis] - value) * 0.055 / length)]];
+  });
+  return {
+    points,
+    faces,
+    tape,
+    fixed,
+    rim,
+    tooShort:
+      width > sheet.width + 0.01 ||
+      depth > sheet.depth + 0.01 ||
+      diagonal > Math.hypot(sheet.width, sheet.depth) + 0.01,
+    ...extent(points),
+  };
+}
 export function tapedSheetSurface(sheet, graph) {
   graph.sheets ??= new Map();
   if (graph.sheets.has(sheet.id)) return graph.sheets.get(sheet.id);
+  if (sheet.pins) {
+    const mesh = pinnedSheetSurface(sheet, graph);
+    graph.sheets.set(sheet.id, mesh);
+    return mesh;
+  }
   const base = graph.byId.get(sheet.on);
   if (!base) {
     const mesh = floorSheet(sheet);
@@ -1577,9 +1704,10 @@ function coveredByZones(points, zones) {
   return true;
 }
 export function placementIssue(project, item, graph) {
-  if ((item.type === "curtain" && (item.on || item.bendAngle)) || (item.type === "sheet" && item.on)) {
+  if ((item.type === "curtain" && (item.on || item.bendAngle)) || (item.type === "sheet" && (item.on || item.pins))) {
     graph ??= supportGraph(project.items);
     const mesh = item.type === "sheet" ? tapedSheetSurface(item, graph) : clothSurface(item, graph);
+    if (mesh.tooShort) return "シートの寸法より固定点が離れています";
     if (
       mesh.min[0] < -1e-5 ||
       mesh.min[1] < -1e-5 ||
@@ -1625,7 +1753,7 @@ export function totals(project) {
   for (const item of project.items) {
     t[item.type]++;
     t.anchors += item.anchors;
-    if (item.type === "sheet" && item.on) t.anchors += 2;
+    if (item.type === "sheet") t.anchors += sheetPins(item).filter(Boolean).length;
     if (item.on !== undefined && isFurniture(item.type))
       t[item.type + "Steps"]++;
   }
@@ -1763,6 +1891,15 @@ export function validateProject(raw) {
     if (!old) {
       if (i.on !== undefined) item.on = str(i.on, 80);
       if (type === "sheet" && i.side !== undefined) item.side = num(i.side, 0, 3, true);
+      if (type === "sheet" && i.pins !== undefined) {
+        if (item.on || !Array.isArray(i.pins) || i.pins.length !== 4 || !i.pins.some(Boolean)) fail();
+        item.pins = i.pins.map((pin) => pin === null ? null : {
+          base: str(pin?.base, 80),
+          side: num(pin?.side, 0, 3, true),
+          along: num(pin?.along, 0, 1),
+          height: num(pin?.height, 0, 1),
+        });
+      }
       if (isEffect(type)) {
         item.active = choice(i.active ?? defaults[type].active, [true, false]);
         item.strength = num(i.strength ?? defaults[type].strength, 0, 100);
@@ -1815,7 +1952,10 @@ export function validateProject(raw) {
       parent = child;
     }
   });
-  repairCurtainAnchors(supportGraph(items));
+  const graph = supportGraph(items);
+  for (const item of items)
+    if (item.pins?.some((pin) => pin && !canTapeTo(graph.byId.get(pin.base)?.type))) fail();
+  repairCurtainAnchors(graph);
   let pointCount = 0;
   const memos = memosRaw.map((s) => {
     if (

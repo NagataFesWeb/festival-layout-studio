@@ -1,4 +1,4 @@
-import { clothSurface, tapedSheetSurface } from "./model.js?v=18";
+import { clothSurface, tapedSheetSurface } from "./model.js?v=19";
 
 import { body, clothFaces, nearby, faceThroughBox } from "./shape.js?v=13";
 

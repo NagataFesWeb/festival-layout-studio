@@ -14,6 +14,8 @@ import {
   clothSurface,
   tapeSheet,
   tapedSheetSurface,
+  setSheetPin,
+  sheetPinPoint,
   rimHeight,
   curtainAcross,
   placeCurtainAcross,
@@ -89,6 +91,44 @@ test("a side sheet follows a rotated desk and saves together with the lighting p
   delete sheet.on;
   assert.ok(tapedSheetSurface(sheet, supportGraph(project.items)).points.every((p) => p[2] === 0));
   assert.equal(totals(project).anchors, 0);
+});
+test("four independent sheet pins follow the furniture that holds each corner", () => {
+  const project = makeProject(false);
+  const a = makeItem("desk", 2, 2, { angle: 25 });
+  const b = makeItem("desk", 3.25, 2.5, { angle: -35 });
+  const sheet = makeItem("sheet", 3, 3);
+  project.items.push(a, b, sheet);
+  tapeSheet(sheet, a, 0);
+  const settings = [
+    [a.id, 0, 0.82, 1], [b.id, 1, 0.15, 1],
+    [a.id, 0, 0.82, 0.12], [b.id, 1, 0.35, 0.18],
+  ];
+  for (const [index, [base, side, along, height]] of settings.entries()) {
+    const graph = supportGraph(project.items);
+    setSheetPin(sheet, index, { base, side, along, height }, graph);
+    assert.ok(tapedSheetSurface(sheet, graph).points.every((point) => point.every(Number.isFinite)));
+  }
+  assert.equal(sheet.on, undefined);
+  assert.equal(totals(project).anchors, 4);
+  assert.equal(totals(project).tape, 1.32);
+  const surface = () => tapedSheetSurface(sheet, supportGraph(project.items));
+  const initial = surface();
+  const graph = supportGraph(project.items);
+  for (const [index, pin] of sheet.pins.entries())
+    assert.deepEqual(initial.rim[index], sheetPinPoint(pin, graph));
+  b.x += 0.4;
+  b.angle += 17;
+  const moved = surface();
+  assert.deepEqual(moved.rim[0], initial.rim[0]);
+  assert.deepEqual(moved.rim[2], initial.rim[2]);
+  assert.notDeepEqual(moved.rim[1], initial.rim[1]);
+  assert.notDeepEqual(moved.rim[3], initial.rim[3]);
+  assert.deepEqual(validateProject(JSON.parse(JSON.stringify(project))), project);
+  sheet.width = 0.25;
+  assert.match(placementIssue(project, sheet), /固定点/);
+  setSheetPin(sheet, 3, null, supportGraph(project.items));
+  assert.equal(totals(project).anchors, 3);
+  assert.equal(surface().tape.length, 3);
 });
 test("a rotated footprint may span adjoining zones, but not a gap or an excluded strip", () => {
   const p = makeProject(false),

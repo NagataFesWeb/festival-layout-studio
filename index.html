@@ -10,7 +10,7 @@
     />
     <title>FesPlan | 文化祭レイアウトCAD</title>
     <link rel="icon" href="mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="style.css?v=14" />
+    <link rel="stylesheet" href="style.css?v=15" />
   </head>
   <body>
     <a class="skip" href="#scene">配置図へ移動</a>
@@ -250,12 +250,30 @@
             <button type="button" id="part-rotate">
               <i data-icon="rotate-cw"></i><span>90°回転</span>
             </button>
+            <button type="button" id="part-fix-sheet" hidden>
+              <i data-icon="magnet"></i>4点固定
+            </button>
             <button type="button" id="part-duplicate">
               <i data-icon="copy"></i><span>複製</span>
             </button>
             <button type="button" id="part-delete" class="danger">
               <i data-icon="trash-2"></i><span>削除</span>
             </button>
+          </div>
+          <div id="sheet-fix-tools" class="floating sheet-fix-tools" role="group" aria-label="シートの固定位置" hidden>
+            <p id="sheet-fix-instruction" aria-live="polite"></p>
+            <p id="sheet-fix-warning" aria-live="polite" hidden>シートが届かない固定位置があります</p>
+            <div class="sheet-fix-corners">
+              <button type="button" data-fix-corner="0" aria-pressed="false"><span class="pin-state"></span>左上</button>
+              <button type="button" data-fix-corner="1" aria-pressed="false"><span class="pin-state"></span>右上</button>
+              <button type="button" data-fix-corner="2" aria-pressed="false"><span class="pin-state"></span>左下</button>
+              <button type="button" data-fix-corner="3" aria-pressed="false"><span class="pin-state"></span>右下</button>
+            </div>
+            <div class="sheet-fix-actions">
+              <button type="button" id="sheet-fix-input">位置を入力</button>
+              <button type="button" id="sheet-fix-remove">固定を外す</button>
+              <button type="button" id="sheet-fix-done">完了</button>
+            </div>
           </div>
           <div id="toast" role="status" aria-live="polite"></div>
         </section>
@@ -334,6 +352,6 @@
         <div class="dialog-foot" id="dialog-foot"></div>
       </form>
     </dialog>
-    <script type="module" src="app.js?v=18"></script>
+    <script type="module" src="app.js?v=19"></script>
   </body>
 </html>

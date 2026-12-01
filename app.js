@@ -35,13 +35,17 @@ import {
   canTapeTo,
   tapeSheet,
   sheetSides,
+  sheetCorners,
+  sheetPins,
+  setSheetPin,
+  tapedSheetSurface,
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=18";
-import { interferences } from "./interference.js?v=18";
-import { drawScene, drawThumb } from "./drawing.js?v=18";
-import { installGestures } from "./gestures.js?v=18";
+} from "./model.js?v=19";
+import { interferences } from "./interference.js?v=19";
+import { drawScene, drawThumb } from "./drawing.js?v=19";
+import { installGestures } from "./gestures.js?v=19";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
@@ -82,6 +86,7 @@ let project = makeProject(),
   activeIds = new Set(),
   panel = "parts",
   tool = "select",
+  tapeCorner = 0,
   geometry,
   frame = 0,
   interaction = null,
@@ -151,6 +156,7 @@ function history(from, to) {
   project = JSON.parse(from.pop());
   roots.clear();
   selected = null;
+  if (tool === "fix-sheet") tool = "select";
   panel = "parts";
   save();
   render();
@@ -171,6 +177,7 @@ function paint() {
     geometry = drawScene($("scene"), project, selected, {
       ...interaction?.options(),
       activeIds,
+      tapeCorner: tool === "fix-sheet" ? tapeCorner : undefined,
     });
     if (geometry) {
       const chip = $("issue-chip"),
@@ -317,8 +324,24 @@ function renderMain() {
     : "パーツ";
   const graph = supportGraph(project.items);
   const item = graph.byId.get(selected);
+  const fixing = tool === "fix-sheet" && item?.type === "sheet";
+  $("sheet-fix-tools").hidden = !fixing;
+  if (fixing) {
+    const pins = sheetPins(item);
+    $("sheet-fix-remove").disabled = !pins[tapeCorner];
+    $("sheet-fix-warning").hidden = !tapedSheetSurface(item, graph).tooShort;
+    for (const button of $("sheet-fix-tools").querySelectorAll("[data-fix-corner]")) {
+      const index = Number(button.dataset.fixCorner);
+      button.setAttribute("aria-pressed", index === tapeCorner);
+      button.querySelector(".pin-state").classList.toggle("set", Boolean(pins[index]));
+      button.setAttribute("aria-label", sheetCorners[index] + (pins[index] ? "、固定済み" : "、未固定"));
+    }
+    $("sheet-fix-instruction").textContent = sheetCorners[tapeCorner] + "を留める位置を図面で選択";
+  }
   $("part-actions").hidden = tool !== "select" || !item;
   if (!$("part-actions").hidden) {
+    $("part-rotate").hidden = Boolean(item.pins);
+    $("part-fix-sheet").hidden = item.type !== "sheet";
     $("part-rotate").querySelector("span").textContent = item.type === "sheet" && item.on
       ? "貼る面を変更"
       : "90°回転";
@@ -339,7 +362,7 @@ function renderMain() {
   $("group-tool").querySelector("span").textContent = multi
     ? "選択終了"
     : "複数選択";
-  $("group-tool").parentElement.hidden = memo;
+  $("group-tool").parentElement.hidden = memo || fixing;
   $("group-actions").hidden = !multi;
   $("group-count").textContent = poses.length + "個";
   $("group-copy").disabled = !poses.length;
@@ -356,6 +379,7 @@ function renderMain() {
     $("view-status").textContent = hasCurtain
       ? itemName(cloth) + " · 掛け先の家具を選択"
       : "タップ・囲んで選択 · 暗幕をタップすると渡す布を選択";
+  if (fixing) $("view-status").textContent = "家具をタップしてシートを留める";
 
   $("room-settings").title =
     "会場寸法・設置範囲を編集（指定範囲 " + area + " 件）";
@@ -496,7 +520,7 @@ function listPanel(issues = false) {
         String(n).padStart(2, "0") +
         "<small>" +
         (escape(warning) ||
-          (i.on
+          (i.on || i.pins
             ? ({ curtain: "掛けた暗幕", sheet: "テープ留め済み" })[i.type] ??
               graph.levels.get(i.id).depth + "段目"
             : "1 " + units[i.type])) +
@@ -535,7 +559,9 @@ function inspector(i) {
     " <span>" +
     escape(warning) +
     "</span></p>" +
-    (sheet && mounted
+    (sheet && i.pins
+      ? ""
+      : sheet && mounted
       ? '<fieldset><legend>貼る面</legend><div class="row-actions">' +
         sheetSides.map((label, side) => '<button class="mini-action" data-sheet-side="' + side +
           '" aria-pressed="' + (side === (i.side ?? 0)) + '">' + label + '</button>').join("") +
@@ -554,6 +580,12 @@ function inspector(i) {
       ? ""
       : f(i.type === "person" ? "身長 (m)" : "高さ (m)", "height", 0.05, 10)) +
     "</div></fieldset>" +
+    (sheet ? '<button class="new-part" data-action="fix-sheet">' + icon("magnet") +
+      '4点固定を編集</button>' + (i.on || i.pins
+        ? '<p class="section-note">' + sheetPins(i).map((pin, index) => {
+          const base = graph.byId.get(pin?.base);
+          return sheetCorners[index] + " " + (base ? escape(itemName(base)) : "未固定");
+        }).join("<br>") + "</p>" : "") : "") +
     (isEffect(i.type)
       ? '<fieldset><legend>演出</legend><label class="display-row"><input type="checkbox" name="active"' +
         (i.active ? " checked" : "") + ">" + (i.type === "light" ? "ライトを点灯" : "フォグを出す") +
@@ -598,9 +630,9 @@ function inspector(i) {
         f("追加の固定箇所数", "anchors", 0, 500, 1) +
         "</div></fieldset>"
       : "") +
-    '<div class="row-actions"><button class="mini-action" data-action="rotate">' +
+    '<div class="row-actions">' + (i.pins ? "" : '<button class="mini-action" data-action="rotate">' +
     icon("rotate-cw") +
-    '90°</button><button class="mini-action" data-action="duplicate">' +
+    '90°</button>') + '<button class="mini-action" data-action="duplicate">' +
     icon("copy") +
     (graph.children.has(i.id) ? "まとめて複製" : "複製") +
     '</button><button class="mini-action danger" data-action="delete">' +
@@ -636,6 +668,7 @@ function render() {
   renderSide();
 }
 function showParts(p = "parts") {
+  if (tool === "fix-sheet") tool = "select";
   selected = null;
   panel = p;
   render();
@@ -681,6 +714,7 @@ function locate(type, template) {
   );
   delete base.on;
   delete base.supportRows;
+  delete base.pins;
   const spanX = Math.min(room.width / 2, base.width / 2),
     spanY = Math.min(room.depth / 2, base.depth / 2);
   const occupied = project.items.map((i) => planBounds(corners(i)));
@@ -841,6 +875,13 @@ function remove() {
         movingParts(supportGraph(project.items), i).map((p) => p.item.id),
       );
       project.items = project.items.filter((k) => !ids.has(k.id));
+      const graph = supportGraph(project.items);
+      for (const sheet of project.items) {
+        if (!sheet.pins) continue;
+        sheet.pins.forEach((pin, index) => {
+          if (pin && ids.has(pin.base)) setSheetPin(sheet, index, null, graph);
+        });
+      }
       selected = null;
     });
 }
@@ -849,6 +890,7 @@ function duplicateItem() {
   if (item) add(item.type, item);
 }
 function rotateSelection(graph, item, degrees) {
+  if (item.pins) return;
   if (item.type === "sheet" && item.on) {
     tapeSheet(item, graph.byId.get(item.on), ((item.side ?? 0) + Math.round(degrees / 90) + 4) % 4);
     return;
@@ -879,6 +921,26 @@ function changeTool(next) {
   tool = next;
   render();
 }
+function startSheetFix() {
+  const sheet = getSelected();
+  if (sheet?.type !== "sheet") return;
+  tapeCorner = Math.max(0, sheetPins(sheet).findIndex((pin) => !pin));
+  drawer(false);
+  changeTool("fix-sheet");
+  $("sheet-fix-tools").querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
+}
+function applySheetFix(pin) {
+  const sheet = getSelected();
+  if (sheet?.type !== "sheet") return;
+  update(() => {
+    setSheetPin(sheet, tapeCorner, pin, supportGraph(project.items));
+    if (pin) {
+      const pins = sheetPins(sheet);
+      const next = [1, 2, 3].map((offset) => (tapeCorner + offset) % 4).find((index) => !pins[index]);
+      if (next !== undefined) tapeCorner = next;
+    }
+  });
+}
 function zoom(mult) {
   viewChange({ zoom: bounded(round(project.view.zoom * mult), 0.4, 5) });
 }
@@ -894,6 +956,7 @@ $("side-content").addEventListener("click", (e) => {
   if (!b) return;
   if (b.dataset.add === "longDesk") add("desk", longDesk);
   else if (b.dataset.add) add(b.dataset.add);
+  if (b.dataset.action === "fix-sheet") startSheetFix();
   if (b.dataset.sheetSide !== undefined) {
     const sheet = getSelected();
     const base = project.items.find((item) => item.id === sheet?.on);
@@ -1068,12 +1131,25 @@ $("group-tool").onclick = () =>
 $("group-copy").onclick = copyGroup;
 $("group-drape").onclick = drapeGroup;
 $("part-rotate").onclick = rotateItem;
+$("part-fix-sheet").onclick = startSheetFix;
 $("part-duplicate").onclick = duplicateItem;
 $("part-delete").onclick = () => {
   remove();
   $("undo").focus({ preventScroll: true });
   tell("削除しました。「元に戻す」で復元できます");
 };
+$("sheet-fix-tools").onclick = (event) => {
+  const button = event.target.closest("[data-fix-corner]");
+  if (button) {
+    tapeCorner = Number(button.dataset.fixCorner);
+    renderMain();
+  }
+};
+$("sheet-fix-done").onclick = () => {
+  changeTool("select");
+  $("part-fix-sheet").focus({ preventScroll: true });
+};
+$("sheet-fix-remove").onclick = () => applySheetFix(null);
 $("zoom-in").onclick = () => zoom(1.2);
 $("zoom-out").onclick = () => zoom(1 / 1.2);
 $("issue-chip").onclick = () => {
@@ -1112,6 +1188,11 @@ interaction = installGestures({
     renderMain();
   },
   rotate90: rotateItem,
+  fixSheet: (geometry, pt) => {
+    const pin = geometry.sheetPin(...pt, tapeCorner);
+    if (pin) applySheetFix(pin);
+    else tell("机などの天板や側面を選んでください");
+  },
   label: (text) => {
     const el = $("gesture-label");
     if (el.textContent !== text) el.textContent = text;
@@ -1149,6 +1230,31 @@ const cancelButton =
   '<button type="button" class="button secondary" data-close>キャンセル</button>';
 const applyButton =
   '<button type="submit" class="button primary">適用</button>';
+$("sheet-fix-input").onclick = () => {
+  const sheet = getSelected();
+  if (sheet?.type !== "sheet") return;
+  const current = sheetPins(sheet)[tapeCorner];
+  const supports = project.items.filter((item) => canTapeTo(item.type));
+  if (!supports.length) return tell("先に机などを配置してください");
+  modal(sheetCorners[tapeCorner] + "の固定位置",
+    '<div class="fields">' +
+    '<label class="field wide">貼り付け先<select id="pin-base">' + supports.map((item) =>
+      '<option value="' + escape(item.id) + '"' + (item.id === current?.base ? " selected" : "") +
+      '>' + escape(itemName(item)) + '</option>').join("") + '</select></label>' +
+    '<label class="field wide">貼る面<select id="pin-side">' + sheetSides.map((label, index) =>
+      '<option value="' + index + '"' + (index === current?.side ? " selected" : "") + '>' + label + '</option>').join("") + '</select></label>' +
+    numberField("面の横位置 (%)", "pin-along", round(100 * (current?.along ?? 0.5)), 0, 100) +
+    numberField("面の高さ (%)", "pin-height", round(100 * (current?.height ?? (tapeCorner < 2 ? 1 : 0.08))), 0, 100) +
+    '</div><p class="hint">高さは家具の下端が0%、上端が100%です。</p>',
+    cancelButton + applyButton,
+    () => {
+      const form = $("dialog-form");
+      applySheetFix({ base: $("pin-base").value, side: Number($("pin-side").value),
+        along: form.elements["pin-along"].valueAsNumber / 100,
+        height: form.elements["pin-height"].valueAsNumber / 100 });
+      $("dialog").close();
+    });
+};
 $("dialog-form").onsubmit = (e) => {
   e.preventDefault();
   dialogSubmit?.();
@@ -1478,6 +1584,7 @@ document.addEventListener("keydown", (e) => {
   if (mod || e.altKey) return;
   const i = getSelected();
   if (k === "escape") {
+    if (tool === "fix-sheet") return changeTool("select");
     drawer(false);
     changeTool("select");
     showParts();
@@ -1485,7 +1592,7 @@ document.addEventListener("keydown", (e) => {
   }
   if (k === "v") changeTool("select");
   if (k === "h") changeTool("pan");
-  if (!i) return;
+  if (!i || tool === "fix-sheet") return;
   if (k === "r") rotateItem();
   if (k === "delete" || k === "backspace") {
     e.preventDefault();
@@ -1497,7 +1604,7 @@ document.addEventListener("keydown", (e) => {
     arrowup: [0, -0.1],
     arrowdown: [0, 0.1],
   }[k];
-  if (arrow) {
+  if (arrow && !i.pins) {
     e.preventDefault();
     update(() => {
       const graph = supportGraph(project.items);
