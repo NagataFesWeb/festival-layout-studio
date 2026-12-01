@@ -25,7 +25,6 @@ import {
   keepSharedCloths,
   copyStacks,
   curtainAcross,
-  fitDroppedCurtain,
   clothSurface,
   defaults,
   MAX_ITEMS,
@@ -34,10 +33,10 @@ import {
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=13";
-import { interferences } from "./interference.js?v=13";
-import { drawScene, drawThumb } from "./drawing.js?v=13";
-import { installGestures } from "./gestures.js?v=13";
+} from "./model.js?v=15";
+import { interferences } from "./interference.js?v=15";
+import { drawScene, drawThumb } from "./drawing.js?v=15";
+import { installGestures } from "./gestures.js?v=15";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
@@ -872,10 +871,8 @@ $("side-content").addEventListener("click", (e) => {
     ) {
       const cloth = makeItem("curtain", base.x, base.y, {
         on: base.id,
-        supportRows: [stackRoot(supportGraph(project.items), base.id).id],
         angle: base.angle,
       });
-      fitDroppedCurtain(cloth, supportGraph(project.items));
       update(() => {
         project.items.push(cloth);
         selected = cloth.id;
@@ -1303,7 +1300,7 @@ $("box-stat").onclick = () => {
 $("help").onclick = () =>
   modal(
     "使い方・ショートカット",
-    '<h3>スマホ・マウスの操作</h3><ul class="help-list"><li>立体図の余白をドラッグすると視点が回ります。平面図の余白や手のツールでは画面を移動します。2本指で平行移動と拡大・縮小ができます。</li><li>パーツをタップし、青い回転ハンドルをドラッグして向きを変えます。ハンドルを押すと90°回転します。</li><li>机・椅子を別の机・椅子に重ね、緑色の枠が出たら指を離します。離した位置に載るので、長い天板の左右に分けて置けます。積んだ机はどの段を回しても組全体が回ります。机を長押しすると一組をまとめて選べます。上の物をドラッグすれば個別に取り出せます。下の家具を動かすと、その上の物も一緒に動きます。</li><li>「複数選択」で机を順にタップし、「暗幕を渡す」を押すと、選んだ天板に合わせた1枚の暗幕が掛かります。「コピー」やドラッグで選んだ積み重ねを一括操作できます。</li><li>暗幕を天板にドラッグすると、布が届く範囲の天板をまたぎ、余った部分が縁から垂れます。家具の編集欄にある「暗幕を掛ける」でも追加できます。</li><li>赤い破線は物体の干渉を示します。「干渉」を押すと相手の名前が分かります。</li><li>平面図の「メモ」で手書きできます。消しゴムは触れた線を消します。</li><li>「独自パーツを作成」で名前と箱の寸法を登録します。同じパーツはライブラリから追加できます。</li><li>画面下の「固定テープ」で机・椅子を積むごとの使用量を決めます。机3段なら上に載せた机2台分です。</li><li>会場設定で実寸と区画を入力できます。「保存」と「読み込み」でメモを含む配置を共有できます。</li></ul><h3>キーボード</h3><div class="help-keys"><kbd>V / H</kbd>選択 / 画面移動<kbd>R</kbd>選択パーツを90°回転<kbd>矢印</kbd>選択パーツを10 cm移動<kbd>Delete</kbd>選択パーツを削除<kbd>Ctrl / ⌘ + Z</kbd>元に戻す<kbd>ホイール</kbd>拡大・縮小</div>',
+    '<h3>スマホ・マウスの操作</h3><ul class="help-list"><li>立体図の余白をドラッグすると視点が回ります。平面図の余白や手のツールでは画面を移動します。2本指で平行移動と拡大・縮小ができます。</li><li>パーツをタップし、青い回転ハンドルをドラッグして向きを変えます。ハンドルを押すと90°回転します。</li><li>机・椅子を別の机・椅子に重ね、緑色の枠が出たら指を離します。離した位置に載るので、長い天板の左右に分けて置けます。積んだ机はどの段を回しても組全体が回ります。机を長押しすると一組をまとめて選べます。上の物をドラッグすれば個別に取り出せます。下の家具を動かすと、その上の物も一緒に動きます。</li><li>「複数選択」で机を順にタップし、「暗幕を渡す」を押すと、選んだ天板に合わせた1枚の暗幕が掛かります。「コピー」やドラッグで選んだ積み重ねを一括操作できます。</li><li>暗幕を天板にドラッグすると、その家具に掛かります。家具の編集欄にある「暗幕を掛ける」でも追加できます。L字の並びには、掛け先を「複数選択」して「暗幕を渡す」を使います。</li><li>赤い破線は物体の干渉を示します。「干渉」を押すと相手の名前が分かります。</li><li>平面図の「メモ」で手書きできます。消しゴムは触れた線を消します。</li><li>「独自パーツを作成」で名前と箱の寸法を登録します。同じパーツはライブラリから追加できます。</li><li>画面下の「固定テープ」で机・椅子を積むごとの使用量を決めます。机3段なら上に載せた机2台分です。</li><li>会場設定で実寸と区画を入力できます。「保存」と「読み込み」でメモを含む配置を共有できます。</li></ul><h3>キーボード</h3><div class="help-keys"><kbd>V / H</kbd>選択 / 画面移動<kbd>R</kbd>選択パーツを90°回転<kbd>矢印</kbd>選択パーツを10 cm移動<kbd>Delete</kbd>選択パーツを削除<kbd>Ctrl / ⌘ + Z</kbd>元に戻す<kbd>ホイール</kbd>拡大・縮小</div>',
     '<button type="button" class="button primary" data-close>閉じる</button>',
   );
 function exportFile() {

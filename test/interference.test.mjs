@@ -44,7 +44,7 @@ test("rotated narrow boxes can have overlapping world bounds but no collision", 
 });
 test("a short sheet stays on its mounting desk even if an unreachable locker touches its footprint", () => {
   const desk = makeItem("desk", 2, 2, { width: 0.4, depth: 0.4 });
-  const tall = makeItem("locker", 2.29, 2, { width: 0.15, height: 2.8 });
+  const tall = makeItem("locker", 2.276, 2, { width: 0.15, height: 2.8 });
   const sheet = makeItem("curtain", 2.13, 2, {
     width: 0.4,
     depth: 0.5,
@@ -55,6 +55,24 @@ test("a short sheet stays on its mounting desk even if an unreachable locker tou
   assert.deepEqual(mesh.contacts, [desk.id]);
   assert.equal(mesh.max[2], desk.height);
   assert.ok(interferences(graph).members.get(sheet.id)?.ids.includes(tall.id));
+});
+test("a mounted sheet ignores adjacent desks and chairs as supports but still reports overlap", () => {
+  const base = makeItem("desk", 2, 2),
+    sheet = makeItem("curtain", 2, 2, { on: base.id }),
+    nextDesk = makeItem("desk", 2.76, 2),
+    chair = makeItem("chair", 1.42, 2);
+  const original = clothSurface(sheet, supportGraph([base, sheet]));
+  for (const x of [1.42, 1.46]) {
+    chair.x = x;
+    const graph = supportGraph([base, sheet, nextDesk, chair]);
+    const mesh = clothSurface(sheet, graph);
+    assert.equal(mesh, original);
+    assert.deepEqual(mesh.contacts, [base.id]);
+    assert.deepEqual(
+      interferences(graph).members.get(sheet.id)?.ids ?? [],
+      x === 1.42 ? [] : [chair.id],
+    );
+  }
 });
 test("crossing sheets register interference in the space between their desks", () => {
   const desks = [

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { interferences } from "../interference.js";
 import {
   makeProject,
   makeItem,
@@ -11,8 +12,6 @@ import {
   setPose,
   supportPoint,
   clothSurface,
-  clothDropContacts,
-  fitDroppedCurtain,
   rimHeight,
   curtainAcross,
   seatOn,
@@ -239,11 +238,10 @@ test("one sheet bridges three independent stacks across gaps, in either list ord
       [1.2, 1.4],
     ])
       assert.ok(Math.abs(rimHeight(profile, y) - h) < 1e-6);
-    for (const gap of [-0.6, 0.6])
-      assert.ok(
-        Math.abs(rimHeight(profile, gap) - 1.425) < 1e-6,
-        "straight from one tabletop edge to the next",
-      );
+    for (const gap of [-0.6, 0.6]) {
+      const sagged = rimHeight(profile, gap);
+      assert.ok(sagged > 1.3 && sagged < 1.4, "the gap sags below both rims");
+    }
   }
 });
 test("only the upper desk of each of sixteen three-desk stacks can carry the hallway curtains", () => {
@@ -283,13 +281,59 @@ test("only the upper desk of each of sixteen three-desk stacks can carry the hal
       const gapX = 1 + (col + 0.5) * 0.84;
       const t = sheet.x - gapX;
       // Longitude is signed by the sheet rotation. Check both directions.
-      for (const y of [t, -t])
-        assert.ok(Math.abs(rimHeight(mesh.profile, y) - 2.16) < 1e-6);
+      for (const y of [t, -t]) {
+        const height = rimHeight(mesh.profile, y);
+        assert.ok(height > 2.13 && height < 2.16);
+      }
     }
     for (const [x, y, z] of mesh.points) {
       if (x > 0.66 && x < 7.22 && Math.abs(y - sheet.y) < 0.249)
-        assert.ok(z >= 2.16 - 1e-6);
+        assert.ok(z > 2.13);
     }
+  }
+});
+test("a short curtain falls from its mounting desk when it cannot reach the next top", () => {
+  const base = makeItem("desk", 2, 2),
+    far = makeItem("desk", 2, 3, { height: 2 }),
+    cloth = makeItem("curtain", 2, 2.4, {
+      on: base.id,
+      supportRows: [base.id, far.id],
+      depth: 1.7,
+    });
+  const graph = supportGraph([base, far, cloth]);
+  const mesh = clothSurface(cloth, graph);
+  assert.deepEqual(mesh.contacts, [base.id]);
+  assert.equal(mesh.max[2], base.height);
+  assert.ok(mesh.points.some(([, y, z]) => y > 2.25 && y < 2.28 && z < 0.01));
+
+  far.height = base.height;
+  assert.deepEqual(
+    new Set(clothSurface(cloth, supportGraph([base, far, cloth])).contacts),
+    new Set([base.id, far.id]),
+  );
+});
+test("a tightly sized curtain keeps both tabletop contacts and only sags when there is spare length", () => {
+  const a = makeItem("desk", 2, 2),
+    b = makeItem("desk", 2, 3.6),
+    cloth = makeItem("curtain", 2, 2.8, {
+      depth: 2.1,
+      on: a.id,
+      supportRows: [a.id, b.id],
+    });
+  for (const depth of [2.1, 2.13, 2.3]) {
+    cloth.depth = depth;
+    const mesh = clothSurface(cloth, supportGraph([a, b, cloth]));
+    const sag = a.height - rimHeight(mesh.profile, 0);
+    assert.deepEqual(new Set(mesh.contacts), new Set([a.id, b.id]));
+    assert.ok(depth === 2.1 ? Math.abs(sag) < 1e-7 : sag > 0 && sag <= 0.12);
+    assert.ok(Math.abs(rimLength(mesh.profile) - depth) < 1e-7);
+  }
+
+  function rimLength(profile) {
+    return profile.slice(1).reduce((length, [y, z], i) => {
+      const [y0, z0] = profile[i];
+      return length + Math.hypot(y - y0, z - z0);
+    }, 0);
   }
 });
 test("a rotated corner under the width of a sheet supports it, while distant furniture does not", () => {
@@ -297,6 +341,7 @@ test("a rotated corner under the width of a sheet supports it, while distant fur
     side = makeItem("desk", 4, 3, { angle: 35, height: 0.75 });
   const cloth = makeItem("curtain", 3.5, 3, {
     on: base.id,
+    supportRows: [base.id, side.id],
     width: 2,
     depth: 3,
   });
@@ -334,15 +379,13 @@ test("sheets use a few panels and are rebuilt only when the nearby support geome
   assert.equal(surface(), original);
   base.height += 0.2;
   assert.ok(Math.abs(surface().max[2] - original.max[2] - 0.2) < 1e-6);
+  const raised = surface();
   other.x = 3;
   other.y = 2;
   other.height = 1.8;
+  assert.equal(surface(), raised);
+  cloth.supportRows = [base.id, other.id];
   assert.ok(surface().contacts.includes(other.id));
-  const graph = supportGraph(items);
-  assert.deepEqual(
-    clothDropContacts(cloth, graph),
-    clothSurface(cloth, graph).contacts,
-  );
   delete cloth.on;
   const floor = surface();
   assert.equal(floor.faces.length, 2);
@@ -483,18 +526,18 @@ test("rotating an offset upper desk turns its desk stack around the base", () =>
   assert.deepEqual([adjacent.x, adjacent.y, adjacent.angle], [3, 3, 0]);
 });
 
-test("dropped and group curtains turn at the tops of three stacks", () => {
+test("a selected L-shaped row hangs from both arms even if stack heights differ", () => {
   for (const dy of [-1, 1]) {
     const units = [],
       roots = [],
       tops = [];
-    for (const [x, y] of [
-      [2, 2],
-      [3, 2],
-      [3, 2 + dy],
+    for (const [x, y, count] of [
+      [2, 2, 1],
+      [3, 2, 3],
+      [3, 2 + dy, 2],
     ]) {
       let on;
-      for (let n = 0; n < 3; n++) {
+      for (let n = 0; n < count; n++) {
         const desk = makeItem("desk", x, y, on ? { on } : {});
         units.push(desk);
         if (!on) roots.push(desk.id);
@@ -502,23 +545,18 @@ test("dropped and group curtains turn at the tops of three stacks", () => {
       }
       tops.push(on);
     }
-    const graph = supportGraph(units);
-    const cloth = makeItem("curtain", 3, 2, { on: tops[1] });
-    fitDroppedCurtain(cloth, graph);
-    assert.deepEqual([cloth.width, cloth.depth], [1.8, 3]);
-    for (const sheet of [cloth, curtainAcross(graph, roots)]) {
-      assert.equal(sheet.bendAngle, 90 * dy);
-      assert.deepEqual(
-        new Set(clothSurface(sheet, graph).contacts),
-        new Set(tops),
-      );
-    }
-    const moving = units.slice(-3);
-    moving.forEach((p) => {
-      p.x = 4;
-      p.y = 2;
-    });
-    fitDroppedCurtain(cloth, supportGraph(units));
-    assert.equal(cloth.bendAngle, undefined);
+    const chair = makeItem("chair", 2.4, 2 + dy * 0.65);
+    const desk = makeItem("desk", 3.7, 2 + dy * 0.6);
+    const graph = supportGraph([...units, chair, desk]);
+    const sheet = curtainAcross(graph, roots);
+    assert.equal(sheet.bendAngle, 90 * dy);
+    assert.equal(interferences(supportGraph([...units, sheet])).pairs, 0);
+    const mesh = clothSurface(sheet, graph);
+    assert.deepEqual(new Set(mesh.contacts), new Set(tops));
+    assert.ok(mesh.points.some(([x, , z]) => x < 2.15 && z < 0.01));
+    assert.ok(mesh.points.some(([, y, z]) => (y - 2) * dy > 0.8 && z < 0.01));
+    chair.x += 0.1;
+    desk.x -= 0.2;
+    assert.equal(clothSurface(sheet, supportGraph([...units, chair, desk])), mesh);
   }
 });

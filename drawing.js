@@ -6,9 +6,9 @@ import {
   stackRoot,
   rotationRoot,
   clothSurface,
-} from "./model.js?v=13";
+} from "./model.js?v=15";
 import { clothFaces } from "./shape.js?v=13";
-import { interferences } from "./interference.js?v=13";
+import { interferences } from "./interference.js?v=15";
 
 const rad = (n) => (n * Math.PI) / 180;
 const TAU = Math.PI * 2;

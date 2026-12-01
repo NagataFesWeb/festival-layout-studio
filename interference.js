@@ -1,4 +1,4 @@
-import { clothSurface } from "./model.js?v=13";
+import { clothSurface } from "./model.js?v=15";
 
 import { body, clothFaces, nearby, faceThroughBox } from "./shape.js?v=13";
 

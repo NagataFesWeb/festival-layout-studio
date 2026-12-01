@@ -10,13 +10,11 @@ import {
   stackRoot,
   rotationRoot,
   stacksAt,
-  fitDroppedCurtain,
-  clothDropContacts,
   normalizeAngle,
   MAX_LEVELS,
   MAX_INK_POINTS,
   round,
-} from "./model.js?v=13";
+} from "./model.js?v=15";
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -132,6 +130,7 @@ export function installGestures(ui) {
     } else if (mode === "move") {
       ui.select(id);
       const item = project.items.find((i) => i.id === id);
+      if (item.type === "curtain") g.curtain = { ...item };
       const graph = geometry.graph;
       g.motion = stackMotion(graph, assembly(graph, item), id);
       g.poses = g.motion.poses;
@@ -267,47 +266,20 @@ export function installGestures(ui) {
           target = base;
       }
     }
-    let bridge = null,
-      angle = origin.angle;
-    if (!target && item.type === "curtain" && g.supports.length) {
-      // Dropping the centre in the gap between two stacks can still span them.
-      const reach = Math.hypot(item.width, item.depth) / 2;
-      const levels = new Set(
-        g.supports.flatMap((i) => {
-          const z = round(geometry.graph.levels.get(i.id).z + i.height),
-            [x, y] = geometry.world(...pt, z);
-          return Math.hypot(i.x - x, i.y - y) <
-            reach + Math.hypot(i.width, i.depth) / 2
-            ? [z]
-            : [];
-        }),
-      );
-      for (const level of [...levels].sort((a, b) => b - a)) {
-        const [px, py] = geometry.world(...pt, level);
-        const probe = {
-          ...item,
-          supportRows: undefined,
-          x: snap(px),
-          y: snap(py),
-          on: g.supports.find(
-            (i) =>
-              round(geometry.graph.levels.get(i.id).z + i.height) === level,
-          ).id,
-        };
-        const near = clothDropContacts(probe, geometry.graph)
-          .map((id) => geometry.graph.byId.get(id))
-          .filter((base) => g.eligible.has(base.id));
-        if (
-          new Set(near.map((i) => stackRoot(geometry.graph, i.id).id)).size >=
-            2 &&
-          near.some(
-            (i) =>
-              round(geometry.graph.levels.get(i.id).z + i.height) === level,
-          )
-        ) {
-          target = near[0];
-          bridge = [probe.x, probe.y];
-          break;
+    let angle = origin.angle;
+    if (g.curtain) {
+      const { supportRows, autoBend, bendAngle, bendAt } = g.curtain;
+      const root = stackRoot(geometry.graph, target?.id)?.id;
+      const sameRow =
+        root && supportRows?.some((id) => stackRoot(geometry.graph, id)?.id === root);
+      if (sameRow) item.supportRows = supportRows;
+      else delete item.supportRows;
+      if (autoBend) {
+        if (sameRow) Object.assign(item, { autoBend, bendAngle, bendAt });
+        else {
+          delete item.autoBend;
+          delete item.bendAngle;
+          delete item.bendAt;
         }
       }
     }
@@ -315,9 +287,8 @@ export function installGestures(ui) {
       const z = geometry.graph.levels.get(target.id).z + target.height;
       const at = hit ? geometry.world(pt[0], pt[1], z) : [x, y];
       if (item.type === "curtain") {
-        const pos = bridge ?? [at[0], at[1]];
-        x = snap(pos[0]);
-        y = snap(pos[1]);
+        x = snap(at[0]);
+        y = snap(at[1]);
       } else {
         const candidate = hit ? [at[0] - g.grip[0], at[1] - g.grip[1]] : at;
         const pos = seatOn(
@@ -334,11 +305,6 @@ export function installGestures(ui) {
         y = pos.y;
         angle = pos.angle;
       }
-      if (
-        item.supportRows &&
-        !item.supportRows.includes(stackRoot(geometry.graph, target.id).id)
-      )
-        delete item.supportRows;
       item.on = target.id;
       ui.label(
         item.type === "curtain"
@@ -347,7 +313,6 @@ export function installGestures(ui) {
       );
     } else {
       delete item.on;
-      delete item.supportRows;
       ui.label("");
     }
     g.target = target?.id;
@@ -470,8 +435,6 @@ export function installGestures(ui) {
     if (g.pointer !== e.pointerId) return;
     const { project } = ui.state(),
       before = g.before;
-    if (g.mode === "move" && g.moved)
-      fitDroppedCurtain(g.poses[0].item, g.geometry.graph);
     if (g.mode === "rotate" && !g.moved) {
       keepSharedCloths(g.motion);
       const item = project.items.find((i) => i.id === g.id);
