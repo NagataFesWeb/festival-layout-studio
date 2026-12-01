@@ -42,10 +42,10 @@ import {
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=19";
-import { interferences } from "./interference.js?v=19";
-import { drawScene, drawThumb } from "./drawing.js?v=19";
-import { installGestures } from "./gestures.js?v=19";
+} from "./model.js?v=20";
+import { interferences, stageWarnings } from "./interference.js?v=20";
+import { drawScene, drawThumb } from "./drawing.js?v=20";
+import { installGestures } from "./gestures.js?v=20";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
@@ -182,14 +182,18 @@ function paint() {
     if (geometry) {
       const chip = $("issue-chip"),
         pairs = geometry.collisions.pairs,
-        ranges = geometry.rangeIssues;
+        ranges = geometry.rangeIssues,
+        stage = geometry.stage;
       const parts = [];
       if (pairs) parts.push("干渉 " + pairs + "組");
+      if (stage.floorCurtains.size) parts.push("暗幕の床接触 " + stage.floorCurtains.size + "件");
+      const fogErrors = [...stage.fog.values()].filter((hit) => hit.type !== "sheet").length;
+      if (fogErrors) parts.push("フォグ前方 " + fogErrors + "件");
       if (ranges) parts.push("範囲 " + ranges + "件");
       const message = parts.join(" · ");
       if (chip.textContent !== message) chip.textContent = message;
       chip.hidden = !message;
-      chip.classList.toggle("collision", pairs > 0);
+      chip.classList.toggle("collision", pairs > 0 || stage.floorCurtains.size > 0 || fogErrors > 0);
     }
     const handle = $("rotate-handle"),
       h = geometry?.handle;
@@ -481,7 +485,13 @@ function itemName(item) {
 function warningText(i, graph) {
   const range = placementIssue(project, i, graph),
     record = interferences(graph).members.get(i.id);
-  if (!record) return range;
+  const { floorCurtains, fog } = stageWarnings(project.room, graph);
+  const warnings = [range];
+  if (floorCurtains.has(i.id)) warnings.push("暗幕が床に触れています");
+  const ahead = fog.get(i.id);
+  if (ahead?.type === "wall") warnings.push("フォグの噴出方向に教室の壁があります");
+  if (ahead?.type === "curtain") warnings.push("フォグの噴出方向に " + itemName(graph.byId.get(ahead.id)) + " があります");
+  if (!record) return warnings.filter(Boolean).join(" ／ ");
   if (!graph.itemLabels) {
     graph.itemLabels = new Map();
     const numbers = new Map();
@@ -496,7 +506,7 @@ function warningText(i, graph) {
   }
   const partners = record.ids.map((id) => graph.itemLabels.get(id)).join("、");
   const rest = record.count - record.ids.length;
-  return [partners + (rest ? " ほか" + rest + "個" : "") + "と干渉", range]
+  return [partners + (rest ? " ほか" + rest + "個" : "") + "と干渉", ...warnings]
     .filter(Boolean)
     .join(" ／ ");
 }

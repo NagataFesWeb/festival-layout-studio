@@ -11,10 +11,12 @@ import {
   sheetPinPoint,
   canTapeTo,
   nearestSheetSide,
+  CLASSROOM_WALL_HEIGHT,
+  effectNozzle,
   isEffect,
-} from "./model.js?v=19";
+} from "./model.js?v=20";
 import { clothFaces } from "./shape.js?v=13";
-import { interferences } from "./interference.js?v=19";
+import { interferences, stageWarnings } from "./interference.js?v=20";
 
 const rad = (n) => (n * Math.PI) / 180;
 const TAU = Math.PI * 2;
@@ -491,6 +493,7 @@ const geometryFields = [
   "bendAt",
   "side",
   "pins",
+  "reach",
 ];
 function sceneGraph(items) {
   const cached = sceneCache.get(items);
@@ -516,7 +519,7 @@ function sceneGraph(items) {
   });
   return graph;
 }
-function stageEffects(ctx, project, graph, screen, scale, floor, w, h) {
+function stageEffects(ctx, project, graph, stage, screen, scale, floor, w, h) {
   const { room, view, items } = project;
   if (view.dark) {
     ctx.fillStyle = "rgba(8, 14, 28, .80)";
@@ -525,17 +528,14 @@ function stageEffects(ctx, project, graph, screen, scale, floor, w, h) {
   const effects = [];
   for (const item of items) {
     if (!isEffect(item.type) || !item.active || !item.strength) continue;
-    const a = rad(item.angle);
-    const dx = -Math.sin(a), dy = Math.cos(a);
-    const x = item.x + dx * item.depth * 0.5;
-    const y = item.y + dy * item.depth * 0.5;
+    const { x, y, z, dx, dy } = effectNozzle(item, graph);
     if (x < 0 || x > room.width || y < 0 || y > room.depth) continue;
     const roomEdge = (position, direction, limit) =>
       direction > 1e-8 ? (limit - position) / direction :
         direction < -1e-8 ? -position / direction : Infinity;
-    const reach = Math.min(item.reach, roomEdge(x, dx, room.width), roomEdge(y, dy, room.depth));
+    const reach = Math.min(item.reach, roomEdge(x, dx, room.width), roomEdge(y, dy, room.depth),
+      stage.fog.get(item.id)?.distance ?? Infinity);
     if (reach < 0.02) continue;
-    const z = graph.levels.get(item.id).z + item.height * (item.type === "light" ? 0.76 : 0.48);
     effects.push({ item, x, y, z, dx, dy, reach, power: item.strength / 100 });
   }
   const lights = effects.filter(({ item }) => item.type === "light");
@@ -608,7 +608,7 @@ export function drawScene(canvas, project, selected, options = {}) {
     cam = camera(v.angle, plan, v.elevation);
   const rw = r.width,
     rd = r.depth,
-    high = r.kind === "classroom" && !plan ? 1.95 : 0;
+    high = r.kind === "classroom" && !plan ? CLASSROOM_WALL_HEIGHT : 0;
   const quad = (x, y, ww, dd) => [
     [x, y],
     [x + ww, y],
@@ -616,7 +616,8 @@ export function drawScene(canvas, project, selected, options = {}) {
     [x, y + dd],
   ];
   const graph = sceneGraph(project.items),
-    collisions = interferences(graph);
+    collisions = interferences(graph),
+    stage = stageWarnings(r, graph);
   let rangeIssues = 0;
   const floor = quad(0, 0, rw, rd);
   const ext = floor.flatMap(([x, y]) => [
@@ -927,16 +928,18 @@ export function drawScene(canvas, project, selected, options = {}) {
     });
     const selectedHere =
         item.id === selected || options.activeIds?.has(item.id),
-      issue = placementIssue(project, item, graph);
+      issue = placementIssue(project, item, graph),
+      stageIssue = stage.floorCurtains.has(item.id) ||
+        (stage.fog.has(item.id) && stage.fog.get(item.id).type !== "sheet");
     if (issue) rangeIssues++;
-    if (selectedHere || issue) {
+    if (selectedHere || issue || stageIssue) {
       ctx.save();
       ctx.setLineDash(selectedHere ? [] : [3, 2]);
       path(
         ctx,
         [...outline, outline[0]],
         null,
-        selectedHere ? "#216bca" : "#b65e3a",
+        selectedHere ? "#216bca" : stageIssue ? "#bf3138" : "#b65e3a",
         2,
       );
       ctx.restore();
@@ -969,7 +972,7 @@ export function drawScene(canvas, project, selected, options = {}) {
     for (const cloth of late.get(n) ?? []) drawItem(cloth);
   });
   if (!plan) {
-    stageEffects(ctx, project, graph, project2, scale, floor, w, h);
+    stageEffects(ctx, project, graph, stage, project2, scale, floor, w, h);
     if (dark) {
       dimensions();
       for (const hit of hits)
@@ -1077,6 +1080,7 @@ export function drawScene(canvas, project, selected, options = {}) {
   return {
     world,
     collisions,
+    stage,
     rangeIssues,
     screen: project2,
     handle,

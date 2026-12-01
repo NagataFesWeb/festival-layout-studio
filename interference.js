@@ -1,4 +1,9 @@
-import { clothSurface, tapedSheetSurface } from "./model.js?v=19";
+import {
+  CLASSROOM_WALL_HEIGHT,
+  clothSurface,
+  effectNozzle,
+  tapedSheetSurface,
+} from "./model.js?v=20";
 
 import { body, clothFaces, nearby, faceThroughBox } from "./shape.js?v=13";
 
@@ -12,6 +17,74 @@ const cross = (a, b) => [
   a[2] * b[0] - a[0] * b[2],
   a[0] * b[1] - a[1] * b[0],
 ];
+
+function rayDistance(origin, direction, face) {
+  const [a, b, c] = face.points;
+  const denominator = dot(face.normal, direction);
+  if (Math.abs(denominator) < 1e-9) return Infinity;
+  const t = dot(face.normal, sub(a, origin)) / denominator;
+  if (t < -EPS) return Infinity;
+  const hit = origin.map((value, axis) => value + t * direction[axis]);
+  for (const [from, to] of [[a, b], [b, c], [c, a]])
+    if (dot(face.normal, cross(sub(to, from), sub(hit, from))) < -1e-8)
+      return Infinity;
+  return Math.max(0, t);
+}
+
+export function stageWarnings(room, graph) {
+  const roomKey = `${room.kind}:${room.width}:${room.depth}`;
+  if (graph.stageWarnings?.roomKey === roomKey) return graph.stageWarnings;
+  const floorCurtains = new Set(), fog = new Map(), blockers = [];
+  for (const item of graph.byId.values()) {
+    if (item.type === "curtain") {
+      const mesh = clothSurface(item, graph);
+      if (mesh.min[2] <= EPS) floorCurtains.add(item.id);
+      blockers.push({ item, mesh });
+    } else if (item.type === "sheet") {
+      blockers.push({ item, mesh: tapedSheetSurface(item, graph) });
+    }
+  }
+  for (const item of graph.byId.values()) {
+    if (item.type !== "fog") continue;
+    const { x, y, z, dx, dy } = effectNozzle(item, graph);
+    if (x < 0 || y < 0 || x > room.width || y > room.depth) continue;
+    const reach = item.reach;
+    let stop = reach + EPS;
+    let obstacle = null;
+    if (room.kind === "classroom" && z <= CLASSROOM_WALL_HEIGHT + EPS) {
+      const edge = (position, direction, size) =>
+        Math.abs(direction) < 1e-9 ? Infinity :
+          ((direction > 0 ? size : 0) - position) / direction;
+      const wall = Math.min(edge(x, dx, room.width), edge(y, dy, room.depth));
+      if (wall <= stop) {
+        stop = wall;
+        obstacle = { type: "wall" };
+      }
+    }
+    const origin = [x, y, z], direction = [dx, dy, 0];
+    const end = [x + dx * reach, y + dy * reach, z];
+    const ray = {
+      min: origin.map((value, i) => Math.min(value, end[i])),
+      max: origin.map((value, i) => Math.max(value, end[i])),
+    };
+    for (const { item: part, mesh } of blockers) {
+      if (!nearby(ray, mesh, -EPS)) continue;
+      for (const face of clothFaces(mesh)) {
+        if (!nearby(ray, face, -EPS)) continue;
+        const t = rayDistance(origin, direction, face);
+        if (t > reach + EPS) continue;
+        const shieldAtSameDistance =
+          part.type === "sheet" && t <= stop + EPS && obstacle?.type !== "sheet";
+        if (!obstacle || t < stop - EPS || shieldAtSameDistance) {
+          stop = t;
+          obstacle = { type: part.type, id: part.id };
+        }
+      }
+    }
+    if (obstacle) fog.set(item.id, { ...obstacle, distance: Math.min(reach, stop) });
+  }
+  return (graph.stageWarnings = { roomKey, floorCurtains, fog });
+}
 
 function boxesOverlap(a, b) {
   if (!nearby(a, b)) return false;

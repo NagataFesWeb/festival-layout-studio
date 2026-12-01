@@ -7,10 +7,67 @@ import {
   clothSurface,
   validateProject,
   curtainAcross,
+  setSheetPin,
+  tapedSheetSurface,
 } from "../model.js";
-import { interferences } from "../interference.js";
+import { interferences, stageWarnings } from "../interference.js";
+import { body, clothFaces, faceThroughBox } from "../shape.js";
 
 const collisions = (...items) => interferences(supportGraph(items));
+test("a sheet wraps around rotated fixing desks and still collides with unrelated furniture", () => {
+  const a = makeItem("desk", 2.6, 2.55, { angle: 14, height: 0.95 });
+  const b = makeItem("desk", 4.05, 2.95, { angle: -31, height: 1.12 });
+  const sheet = makeItem("sheet", 3, 3);
+  const items = [a, b, sheet];
+  const graph = supportGraph(items);
+  for (const [index, [base, along, height]] of [
+    [a.id, 0.65, 0.95], [b.id, 0.45, 0.95],
+    [a.id, 0.65, 0.18], [b.id, 0.45, 0.22],
+  ].entries()) setSheetPin(sheet, index, { base, side: 0, along, height }, graph);
+  const faces = clothFaces(tapedSheetSurface(sheet, graph));
+  for (const desk of [a, b]) {
+    assert.ok(body(desk, 0).boxes.every((box) => faces.every((face) => !faceThroughBox(face, box))));
+  }
+  assert.equal(interferences(graph).pairs, 0);
+  const box = makeItem("box", 3.55, 3.04, { width: 0.28, depth: 0.5 });
+  assert.ok(collisions(...items, box).members.get(sheet.id)?.ids.includes(box.id));
+});
+
+test("fog reports the first curtain or classroom wall within its range unless a sheet comes first", () => {
+  const { room } = makeProject(false);
+  const fog = makeItem("fog", 3, 1, { reach: 5, active: false });
+  const far = makeItem("desk", 3, 4.5, { width: 2 });
+  const curtain = makeItem("curtain", 3, 4.5, { on: far.id });
+  const near = makeItem("desk", 3, 2.7, { width: 2 });
+  const shield = makeItem("sheet", 3, 2.7, { on: near.id });
+  const obstacle = (...items) => stageWarnings(room, supportGraph([fog, ...items])).fog.get(fog.id);
+  assert.equal(obstacle().type, "wall");
+  assert.equal(obstacle(far, curtain).id, curtain.id);
+  assert.equal(obstacle(far, curtain, near, shield).id, shield.id);
+  assert.equal(obstacle(near, shield).id, shield.id);
+  near.y = 5.3;
+  assert.equal(obstacle(far, curtain, near, shield).id, curtain.id);
+  near.y = 2.7;
+  shield.depth = 0.2;
+  assert.equal(obstacle(far, curtain, near, shield).id, curtain.id);
+  fog.reach = 1;
+  assert.equal(obstacle(far, curtain), undefined);
+  fog.reach = 5;
+  fog.angle = 180;
+  room.kind = "outdoor";
+  assert.equal(obstacle(far, curtain), undefined);
+});
+
+test("only curtains reaching the floor get the floor contact warning", () => {
+  const { room } = makeProject(false);
+  const desk = makeItem("desk", 3, 3);
+  const long = makeItem("curtain", 3, 3, { on: desk.id });
+  const short = makeItem("curtain", 3, 3, { on: desk.id, width: 1, depth: 1 });
+  const loose = makeItem("curtain", 7, 4);
+  const sheet = makeItem("sheet", 3, 3, { on: desk.id });
+  const graph = supportGraph([desk, long, short, loose, sheet]);
+  assert.deepEqual(stageWarnings(room, graph).floorCurtains, new Set([long.id, loose.id]));
+});
 test("positive volume overlap is distinguished from touching surfaces, vertical clearance and chair nesting", () => {
   const a = makeItem("box", 2, 2, { width: 1, depth: 1, height: 1 }),
     b = makeItem("box", 3, 2);

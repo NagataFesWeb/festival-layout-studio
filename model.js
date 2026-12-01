@@ -48,6 +48,7 @@ export const canPlaceOn = (unit, base) =>
     : (isFurniture(unit.type) || unit.type === "box" || unit.type === "curtain" ||
         isEffect(unit.type)) && isSupport(base.type);
 export const MAX_LEVELS = 30;
+export const CLASSROOM_WALL_HEIGHT = 1.95;
 export const MAX_ITEMS = 500 * MAX_LEVELS;
 export const INK_COLORS = ["#255fc2", "#b34c43", "#283a4e"];
 export const MAX_INK_POINTS = 50000;
@@ -64,6 +65,16 @@ export const defaults = {
   light: { width: 0.23, depth: 0.23, height: 0.28, pitch: 0, active: true, strength: 85, reach: 5, color: "#70c7ff" },
 };
 export const round = (value) => Math.round(value * 1000) / 1000;
+export function effectNozzle(item, graph) {
+  const [dx, dy] = rotate(0, 1, item.angle);
+  return {
+    x: item.x + dx * item.depth / 2,
+    y: item.y + dy * item.depth / 2,
+    z: graph.levels.get(item.id).z + item.height * (item.type === "light" ? 0.76 : 0.48),
+    dx,
+    dy,
+  };
+}
 export const normalizeAngle = (n) => round(((n % 360) + 360) % 360) % 360;
 // Each placed object has a world pose and, when mounted, the ID of its support.
 export function supportGraph(items) {
@@ -1001,6 +1012,30 @@ export function tapedSheetSurface(sheet, graph) {
   if (graph.sheets.has(sheet.id)) return graph.sheets.get(sheet.id);
   if (sheet.pins) {
     const mesh = pinnedSheetSurface(sheet, graph);
+    const supports = [...new Set(sheet.pins.filter(Boolean).map((pin) => pin.base))];
+    const solids = supports.flatMap((id) => {
+      const base = graph.byId.get(id);
+      if (!base) return [];
+      const z = graph.levels.get(id).z;
+      const { boxes } = body(base, z);
+      const { c, s } = boxes[0];
+      const half = [base.width / 2, base.depth / 2, base.height / 2];
+      for (const box of boxes) {
+        const x = box.center[0] - base.x, y = box.center[1] - base.y;
+        half[0] = Math.max(half[0], Math.abs(c * x + s * y) + box.half[0]);
+        half[1] = Math.max(half[1], Math.abs(-s * x + c * y) + box.half[1]);
+      }
+      // Keep the fabric on the outside of the whole fixing surface. Treating
+      // the apron and legs separately can push a patch into the next part.
+      const center = [base.x, base.y, z + half[2]];
+      const worldHalf = [Math.abs(c) * half[0] + Math.abs(s) * half[1],
+        Math.abs(s) * half[0] + Math.abs(c) * half[1], half[2]];
+      return [{ center, half, c, s,
+        min: center.map((v, i) => v - worldHalf[i]),
+        max: center.map((v, i) => v + worldHalf[i]),
+      }];
+    });
+    wrapCloth(mesh, solids);
     graph.sheets.set(sheet.id, mesh);
     return mesh;
   }
@@ -1038,6 +1073,31 @@ export function tapedSheetSurface(sheet, graph) {
   const mesh = { points, faces, tape, ...extent(points) };
   graph.sheets.set(sheet.id, mesh);
   return mesh;
+}
+
+function wrapCloth(mesh, solids) {
+  const boxes = solids.filter((box) => nearby(mesh, box));
+  if (!boxes.length) return;
+  const faces = [];
+  for (const indices of mesh.faces) {
+    const points = indices.map((i) => mesh.points[i]);
+    const bounds = extent(points);
+    let patches = null;
+    for (const box of boxes) {
+      if (!patches) {
+        if (nearby(bounds, box)) patches = wrapOnBox({ points, ...bounds }, box);
+      } else {
+        patches = patches.flatMap((part) =>
+          wrapOnBox({ points: part, ...extent(part) }, box) ?? [part],
+        );
+      }
+    }
+    if (patches)
+      for (const patch of patches) faces.push(patch.map((p) => mesh.points.push(p) - 1));
+    else faces.push(indices);
+  }
+  mesh.faces = faces;
+  Object.assign(mesh, extent(mesh.points));
 }
 
 // Reuse unaffected sheets when another object moves. World height matters
@@ -1321,32 +1381,9 @@ function resolveCloth(cloth, graph) {
     ...new Set([...(single && !corner ? [] : result.beneath), ...lowerIds]),
   ].flatMap((id) => {
     const part = physicalGraph.byId.get(id);
-    return body(part, graph.levels.get(id).z).boxes.filter((b) =>
-      nearby(result, b),
-    );
+    return body(part, graph.levels.get(id).z).boxes;
   });
-  if (solids.length) {
-    const triangles = [];
-    for (const indices of result.faces) {
-      const points = indices.map((i) => result.points[i]),
-        bounds = extent(points);
-      let patches = null;
-      for (const box of solids) {
-        if (!nearby(bounds, box) && !patches) continue;
-        if (!patches) patches = wrapOnBox({ points, ...bounds }, box);
-        else
-          patches = patches.flatMap(
-            (p) => wrapOnBox({ points: p, ...extent(p) }, box) ?? [p],
-          );
-      }
-      if (patches)
-        for (const patch of patches)
-          triangles.push(patch.map((p) => result.points.push(p) - 1));
-      else triangles.push(indices);
-    }
-    result.faces = triangles;
-    Object.assign(result, extent(result.points));
-  }
+  wrapCloth(result, solids);
   savedSurfaces.set(cloth, { signature, mesh: result });
   return result;
 }
