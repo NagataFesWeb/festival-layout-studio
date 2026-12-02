@@ -46,7 +46,7 @@ import {
 } from "./model.js?v=23";
 import { interferences, stageWarnings } from "./interference.js?v=23";
 import { drawScene, drawThumb } from "./drawing.js?v=23";
-import { installGestures } from "./gestures.js?v=23";
+import { installGestures } from "./gestures.js?v=24";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
@@ -344,7 +344,9 @@ function renderMain() {
       button.querySelector(".pin-state").classList.toggle("set", Boolean(pins[index]));
       button.setAttribute("aria-label", sheetCorners[index] + (pins[index] ? "、固定済み" : "、未固定"));
     }
-    $("sheet-fix-instruction").textContent = sheetCorners[tapeCorner] + "を留める位置を図面で選択";
+    $("sheet-fix-instruction").textContent =
+      sheetCorners[tapeCorner] + "をタップで指定 · ドラッグで" +
+      (view.mode === "3d" ? "視点回転" : "画面移動");
   }
   $("part-actions").hidden = tool !== "select" || !item;
   if (!$("part-actions").hidden) {

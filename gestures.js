@@ -367,6 +367,8 @@ export function installGestures(ui) {
     if (e.pointerId !== g.pointer) return;
     if (!g.moved && distance(g.start, pt) < (e.pointerType === "touch" ? 5 : 3))
       return;
+    if (g.mode === "fixSheet")
+      g.mode = g.view.mode === "3d" ? "orbit" : "pan";
     clearTimeout(holdTimer);
     const prev = g.last;
     g.last = pt;
@@ -379,8 +381,6 @@ export function installGestures(ui) {
     switch (g.mode) {
       case "pinnedSheet":
         ui.label("固定点を変更するには「4点固定」を押してください");
-        break;
-      case "fixSheet":
         break;
       case "stackMove": {
         if (!g.poses) {
@@ -454,9 +454,9 @@ export function installGestures(ui) {
     const { project } = ui.state(),
       before = g.before;
     if (g.mode === "fixSheet") {
-      const { geometry, moved, start } = g;
+      const { geometry, start } = g;
       finish();
-      if (!moved) ui.fixSheet(geometry, start);
+      ui.fixSheet(geometry, start);
       return;
     }
     if (g.mode === "rotate" && !g.moved) {
