@@ -3,7 +3,7 @@ import {
   clothSurface,
   effectNozzle,
   tapedSheetSurface,
-} from "./model.js?v=23";
+} from "./model.js?v=26";
 
 import { body, clothFaces, nearby, faceThroughBox } from "./shape.js?v=13";
 

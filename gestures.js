@@ -17,7 +17,7 @@ import {
   MAX_LEVELS,
   MAX_INK_POINTS,
   round,
-} from "./model.js?v=23";
+} from "./model.js?v=26";
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -111,7 +111,8 @@ export function installGestures(ui) {
     else if (tool === "fix-sheet") mode = "fixSheet";
     else if (tool === "measure") mode = "measure";
     else if (tool === "multi") mode = id ? "stackMove" : "marquee";
-    else if (id && geometry.graph.byId.get(id)?.pins) mode = "pinnedSheet";
+    else if (id && (geometry.graph.byId.get(id)?.pins || geometry.graph.byId.get(id)?.wall))
+      mode = "pinnedSheet";
     else if (id) mode = "move";
     else mode = project.view.mode === "3d" ? "orbit" : "pan";
     g = {
@@ -381,7 +382,7 @@ export function installGestures(ui) {
     if (g.motion) keepSharedCloths(g.motion);
     switch (g.mode) {
       case "pinnedSheet":
-        ui.label("固定点を変更するには「4点固定」を押してください");
+        ui.label("取り付け位置は編集欄で変更できます");
         break;
       case "stackMove": {
         if (!g.poses) {

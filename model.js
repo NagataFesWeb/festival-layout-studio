@@ -80,7 +80,7 @@ export function effectNozzle(item, graph) {
 }
 export const normalizeAngle = (n) => round(((n % 360) + 360) % 360) % 360;
 // Each placed object has a world pose and, when mounted, the ID of its support.
-export function supportGraph(items) {
+export function supportGraph(items, room) {
   const byId = new Map(items.map((i) => [i.id, i])),
     children = new Map(),
     levels = new Map(),
@@ -118,7 +118,7 @@ export function supportGraph(items) {
       )
       .map((i) => i.id),
   );
-  return { byId, children, levels, roots, curtainTops };
+  return { byId, children, levels, roots, curtainTops, room };
 }
 export function repairCurtainAnchors(graph) {
   for (const cloth of graph.byId.values()) {
@@ -235,6 +235,7 @@ export function copyStacks(poses, dx, dy) {
       if (pins.some(Boolean)) item.pins = pins;
       else delete item.pins;
     }
+    delete item.wall;
     if (ids.has(item.on)) item.on = ids.get(item.on);
     else delete item.on;
     return { ...p, item };
@@ -881,6 +882,47 @@ function floorSheet(cloth) {
 
 export const sheetSides = ["手前", "左", "奥", "右"];
 export const sheetCorners = ["左上", "右上", "左下", "右下"];
+export const wallNames = ["Y = 0 の壁", "X = 0 の壁", "Y 最大の壁", "X 最大の壁"];
+export function wallLength(room, side) {
+  return side % 2 ? room.depth : room.width;
+}
+export function wallPoint(room, { side, along, height }, inset = 0) {
+  const u = along * wallLength(room, side), z = height * CLASSROOM_WALL_HEIGHT;
+  return [
+    [u, inset, z], [inset, u, z],
+    [u, room.depth - inset, z], [room.width - inset, u, z],
+  ][side];
+}
+export function mountOnWall(cloth, room, mount) {
+  const [x, y] = wallPoint(room, mount);
+  cloth.x = round(x);
+  cloth.y = round(y);
+  cloth.angle = mount.side % 2 ? 90 : 0;
+  delete cloth.on;
+  delete cloth.side;
+  delete cloth.pins;
+  delete cloth.supportRows;
+  delete cloth.autoBend;
+  delete cloth.bendAngle;
+  delete cloth.bendAt;
+  cloth.wall = mount;
+}
+function wallCloth(cloth, room) {
+  if (room?.kind !== "classroom") return floorSheet(cloth);
+  const { side, along, height } = cloth.wall;
+  const half = cloth.width / (2 * wallLength(room, side));
+  const bottom = Math.max(0, height - cloth.depth / CLASSROOM_WALL_HEIGHT);
+  const points = [[along - half, height], [along + half, height],
+    [along + half, bottom], [along - half, bottom]]
+    .map(([u, z]) => wallPoint(room, { side, along: u, height: z }, 0.008));
+  const tape = cloth.type === "sheet"
+    ? [-0.32, 0.32].map((offset) => {
+      const u = along + offset * 2 * half;
+      return [height, Math.max(bottom, height - 0.03)].map((z) =>
+        wallPoint(room, { side, along: u, height: z }, 0.01));
+    }) : undefined;
+  return { points, faces: [[0, 1, 2], [0, 2, 3]], tape, contacts: [], beneath: [], ...extent(points) };
+}
 const SHEET_CLEARANCE = 0.05;
 const SHEET_CLEARANCE_STEP = 0.005;
 export function tapedSheetPose(sheet, base, side = sheet.side ?? 0) {
@@ -891,6 +933,7 @@ export function tapedSheetPose(sheet, base, side = sheet.side ?? 0) {
 }
 export function tapeSheet(sheet, base, side) {
   delete sheet.pins;
+  delete sheet.wall;
   Object.assign(sheet, tapedSheetPose(sheet, base, side), { on: base.id });
 }
 export function nearestSheetSide(base, x, y) {
@@ -901,6 +944,15 @@ export function nearestSheetSide(base, x, y) {
 }
 export function sheetPins(sheet, graph) {
   if (sheet.pins) return sheet.pins;
+  if (sheet.wall) {
+    const pin = { wall: sheet.wall.side, height: sheet.wall.height };
+    const offset = graph?.room ? Math.min(1, sheet.width / wallLength(graph.room, pin.wall)) * 0.32 : 0;
+    return [
+      { ...pin, along: Math.max(0, sheet.wall.along - offset) },
+      { ...pin, along: Math.min(1, sheet.wall.along + offset) },
+      null, null,
+    ];
+  }
   if (!sheet.on) return Array(4).fill(null);
   const base = graph?.byId.get(sheet.on);
   const width = sheet.side % 2 ? base?.depth : base?.width;
@@ -909,6 +961,9 @@ export function sheetPins(sheet, graph) {
   return [{ ...pin, along: 0.5 - offset }, { ...pin, along: 0.5 + offset }, null, null];
 }
 export function sheetPinPoint(pin, graph) {
+  if (pin?.wall !== undefined)
+    return graph.room?.kind === "classroom"
+      ? wallPoint(graph.room, { ...pin, side: pin.wall }, 0.008) : null;
   const base = graph.byId.get(pin?.base);
   if (!base || !canTapeTo(base.type)) return null;
   const side = pin.side;
@@ -948,10 +1003,13 @@ export function setSheetPin(sheet, index, pin, graph) {
     const problem = sheetPinLimit(sheet, fixed, index);
     if (problem) return problem;
     if (firstPin)
-      sheet.angle = normalizeAngle(graph.byId.get(pin.base).angle + pin.side * 90);
+      sheet.angle = pin.wall === undefined
+        ? normalizeAngle(graph.byId.get(pin.base).angle + pin.side * 90)
+        : pin.wall % 2 ? 90 : 0;
   }
   delete sheet.on;
   delete sheet.side;
+  delete sheet.wall;
   if (pins.some(Boolean)) sheet.pins = pins;
   else delete sheet.pins;
   const points = fixed.filter(Boolean);
@@ -985,9 +1043,11 @@ function pinnedSheetSurface(sheet, graph) {
     const across = other || !opposite ? (i % 2 ? 1 : -1) : 0;
     let z = ref[2];
     if (!other) {
-      const base = graph.byId.get(sheet.pins[opposite ? i ^ 2 : i ^ 3].base);
+      const pin = sheet.pins[opposite ? i ^ 2 : i ^ 3];
+      const base = graph.byId.get(pin.base);
+      const top = base ? graph.levels.get(base.id).z + base.height : CLASSROOM_WALL_HEIGHT;
       z = i < 2
-        ? Math.min(z + sheet.depth, graph.levels.get(base.id).z + base.height)
+        ? Math.min(z + sheet.depth, top)
         : Math.max(0, z - sheet.depth);
     }
     return [ref[0] + across * along[0], ref[1] + across * along[1], z];
@@ -1030,6 +1090,11 @@ function pinnedSheetSurface(sheet, graph) {
 export function tapedSheetSurface(sheet, graph) {
   graph.sheets ??= new Map();
   if (graph.sheets.has(sheet.id)) return graph.sheets.get(sheet.id);
+  if (sheet.wall) {
+    const mesh = relaxSheet(wallCloth(sheet, graph.room), sheet, graph, []);
+    graph.sheets.set(sheet.id, mesh);
+    return mesh;
+  }
   if (sheet.pins) {
     const mesh = pinnedSheetSurface(sheet, graph);
     const supports = [...new Set(sheet.pins.filter(Boolean).map((pin) => pin.base))];
@@ -1132,6 +1197,11 @@ function relaxSheet(mesh, sheet, graph, supports, angle = sheet.angle) {
   for (let step = 1; step * SHEET_CLEARANCE_STEP <= margin && !offset; step++) {
     for (const side of [1, -1]) {
       const delta = direction.map((v) => v * step * SHEET_CLEARANCE_STEP * side);
+      if (sheet.wall && graph.room) {
+        const axis = sheet.wall.side % 2 ? 0 : 1;
+        const inward = sheet.wall.side < 2 ? 1 : -1;
+        if (delta[axis] * inward < 0) continue;
+      }
       const obstructed = faces.some((face) => {
         const min = shifted(face.min, delta), max = shifted(face.max, delta);
         const candidates = boxes.filter((box) => nearby({ min, max }, box));
@@ -1231,7 +1301,7 @@ function avoidLowerTiers(mesh, cloth, graph, lowerIds) {
 export function clothSurface(cloth, graph) {
   graph.cloths ??= new Map();
   if (graph.cloths.has(cloth.id)) return graph.cloths.get(cloth.id);
-  const mesh = resolveCloth(cloth, graph);
+  const mesh = cloth.wall ? wallCloth(cloth, graph.room) : resolveCloth(cloth, graph);
   graph.cloths.set(cloth.id, mesh);
   return mesh;
 }
@@ -1820,8 +1890,10 @@ function coveredByZones(points, zones) {
   return true;
 }
 export function placementIssue(project, item, graph) {
-  if ((item.type === "curtain" && (item.on || item.bendAngle)) || (item.type === "sheet" && (item.on || item.pins))) {
-    graph ??= supportGraph(project.items);
+  if ((item.wall || item.pins?.some((pin) => pin?.wall !== undefined)) && project.room.kind !== "classroom")
+    return "取り付け先の壁がありません";
+  if (item.wall || (item.type === "curtain" && (item.on || item.bendAngle)) || (item.type === "sheet" && (item.on || item.pins))) {
+    graph ??= supportGraph(project.items, project.room);
     const mesh = item.type === "sheet" ? tapedSheetSurface(item, graph) : clothSurface(item, graph);
     if (mesh.tooShort) return "シートの寸法より固定点が離れています";
     if (
@@ -2019,12 +2091,21 @@ export function validateProject(raw) {
     items.push(item);
     if (!old) {
       if (i.on !== undefined) item.on = str(i.on, 80);
+      if ((type === "sheet" || type === "curtain") && i.wall !== undefined) {
+        if (item.on || i.pins) fail();
+        item.wall = {
+          side: num(i.wall?.side, 0, 3, true),
+          along: num(i.wall?.along, 0, 1),
+          height: num(i.wall?.height, 0, 1),
+        };
+      }
       if (type === "sheet" && i.side !== undefined) item.side = num(i.side, 0, 3, true);
       if (type === "sheet" && i.pins !== undefined) {
         if (item.on || !Array.isArray(i.pins) || i.pins.length !== 4 || !i.pins.some(Boolean)) fail();
         item.pins = i.pins.map((pin) => pin === null ? null : {
-          base: str(pin?.base, 80),
-          side: num(pin?.side, 0, 3, true),
+          ...(pin?.wall === undefined
+            ? { base: str(pin?.base, 80), side: num(pin?.side, 0, 3, true) }
+            : { wall: num(pin.wall, 0, 3, true) }),
           along: num(pin?.along, 0, 1),
           height: num(pin?.height, 0, 1),
         });
@@ -2080,9 +2161,9 @@ export function validateProject(raw) {
       parent = child;
     }
   });
-  const graph = supportGraph(items);
+  const graph = supportGraph(items, room);
   for (const item of items)
-    if (item.pins?.some((pin) => pin && !canTapeTo(graph.byId.get(pin.base)?.type))) fail();
+    if (item.pins?.some((pin) => pin && pin.wall === undefined && !canTapeTo(graph.byId.get(pin.base)?.type))) fail();
   repairCurtainAnchors(graph);
   let pointCount = 0;
   const memos = memosRaw.map((s) => {

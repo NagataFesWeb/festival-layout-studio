@@ -15,6 +15,7 @@ import {
   tapeSheet,
   tapedSheetSurface,
   setSheetPin,
+  mountOnWall,
   sheetPinPoint,
   rimHeight,
   curtainAcross,
@@ -175,6 +176,30 @@ test("a rotated footprint may span adjoining zones, but not a gap or an excluded
   assert.equal(placementIssue(p, obj), "除外範囲と重複");
   obj.x = 0;
   assert.equal(placementIssue(p, obj), "会場の外");
+});
+test("wall curtains and sheets restore their mount and can use wall and furniture pins together", () => {
+  const project = makeProject(false);
+  const desk = makeItem("desk", 3, 0.65);
+  const curtain = makeItem("curtain", 3, 3, { depth: 1, on: desk.id });
+  const sheet = makeItem("sheet", 3, 3);
+  project.items = [desk, curtain, sheet];
+  mountOnWall(curtain, project.room, { side: 0, along: 0.5, height: 1 });
+  mountOnWall(sheet, project.room, { side: 1, along: 0.5, height: 1 });
+  assert.deepEqual(validateProject(JSON.parse(JSON.stringify(project))), project);
+  let graph = supportGraph(project.items, project.room);
+  assert.equal(curtain.on, undefined);
+  assert.equal(clothSurface(curtain, graph).max[2], 1.95);
+  assert.equal(tapedSheetSurface(sheet, graph).tape.length, 2);
+  assert.equal(totals(project).anchors, 2);
+  assert.equal(placementIssue(project, sheet, graph), "");
+  mountOnWall(sheet, project.room, { side: 0, along: 0.375, height: 1 });
+  graph = supportGraph(project.items, project.room);
+  assert.equal(setSheetPin(sheet, 2, { base: desk.id, side: 0, along: 0.5, height: 0.5 }, graph), null);
+  assert.equal(sheet.pins[0].wall, 0);
+  assert.equal(sheet.pins[2].base, desk.id);
+  assert.deepEqual(validateProject(JSON.parse(JSON.stringify(project))), project);
+  project.room.kind = "outdoor";
+  assert.match(placementIssue(project, sheet), /壁がありません/);
 });
 test("restores the complete persisted project and rejects incompatible or malformed input", () => {
   const p = makeProject();

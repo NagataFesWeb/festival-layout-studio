@@ -13,11 +13,12 @@ import {
   canTapeTo,
   nearestSheetSide,
   CLASSROOM_WALL_HEIGHT,
+  wallPoint,
   effectNozzle,
   isEffect,
-} from "./model.js?v=23";
-import { clothFaces } from "./shape.js?v=13";
-import { interferences, stageWarnings } from "./interference.js?v=23";
+} from "./model.js?v=26";
+import { body, clothFaces } from "./shape.js?v=13";
+import { interferences, stageWarnings } from "./interference.js?v=26";
 
 const rad = (n) => (n * Math.PI) / 180;
 const TAU = Math.PI * 2;
@@ -501,12 +502,14 @@ const geometryFields = [
   "bendAt",
   "side",
   "pins",
+  "wall",
   "reach",
 ];
-function sceneGraph(items) {
+function sceneGraph(items, room) {
   const cached = sceneCache.get(items);
   if (
     cached &&
+    cached.graph.room === room &&
     cached.snapshot.length === items.length &&
     items.every((item, i) => {
       const row = cached.snapshot[i];
@@ -517,7 +520,7 @@ function sceneGraph(items) {
     })
   )
     return cached.graph;
-  const graph = supportGraph(items);
+  const graph = supportGraph(items, room);
   sceneCache.set(items, {
     graph,
     snapshot: items.map((item) => ({
@@ -623,7 +626,7 @@ export function drawScene(canvas, project, selected, options = {}) {
     [x + ww, y + dd],
     [x, y + dd],
   ];
-  const graph = sceneGraph(project.items),
+  const graph = sceneGraph(project.items, r),
     collisions = interferences(graph),
     stage = stageWarnings(r, graph);
   let rangeIssues = 0;
@@ -721,10 +724,16 @@ export function drawScene(canvas, project, selected, options = {}) {
       line([0, y], [rw, y], "rgba(112,133,145,.25)", 0.7);
     ctx.restore();
   }
+  const visibleWalls = [];
   if (r.kind === "classroom" && !plan) {
     // Only the two far walls are drawn so each camera angle keeps the floor visible.
     const farX = cam.s >= 0 ? 0 : rw,
       farY = cam.c >= 0 ? 0 : rd;
+    for (const side of [farX === 0 ? 1 : 3, farY === 0 ? 0 : 2]) {
+      const points = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([along, height]) =>
+        wallPoint(r, { side, along, height }));
+      visibleWalls.push({ side, points });
+    }
     const wall = (alongX, fixed, len) => {
       const at = (u, z) => (alongX ? [u, fixed, z] : [fixed, u, z]);
       const rect = (l, b, rr, t, fill, stroke) =>
@@ -879,7 +888,7 @@ export function drawScene(canvas, project, selected, options = {}) {
   }
   if (!plan)
     for (const item of graph.roots) {
-      if (item.pins) continue;
+      if (item.pins || item.wall) continue;
       ctx.save();
       ctx.shadowBlur = Math.min(7, scale * 0.055);
       ctx.shadowColor = "rgba(53,67,71,.19)";
@@ -910,9 +919,13 @@ export function drawScene(canvas, project, selected, options = {}) {
     const top = base.map(([x, y]) => atHeight(x, y, item.height));
     let coords;
     let edge;
-    if (item.type === "curtain")
+    if (item.type === "curtain") {
       coords = paintSheet(item, scheduled.has(item.id) ? "front" : "all");
-    else if (item.type === "sheet") {
+      if (plan && item.wall && r.kind === "classroom") {
+        edge = coords.slice(0, 2);
+        path(ctx, edge, null, clothColors[0], 4);
+      }
+    } else if (item.type === "sheet") {
       const mesh = tapedSheetSurface(item, graph);
       const paint = projectCloth(mesh, cam, project2);
       const colors = partPalette(item);
@@ -1042,7 +1055,7 @@ export function drawScene(canvas, project, selected, options = {}) {
     ctx.strokeRect(x, y, x1 - x, y1 - y);
   }
   if (options.measurePoints?.length) {
-    const points = options.measurePoints.map((point) => project2(...point, 0));
+    const points = options.measurePoints.map((point) => project2(...point));
     const color = dark ? "#a6d2ff" : "#245fce";
     if (points.length === 2) {
       path(ctx, points, null, "#fff", 4);
@@ -1070,7 +1083,7 @@ export function drawScene(canvas, project, selected, options = {}) {
       ellipse(ctx, ...p, 2.6, 2.6, "#fff4cb");
     }
   }
-  if (item && !(item.type === "sheet" && (item.on || item.pins)) && options.handles !== false) {
+  if (item && !item.wall && !(item.type === "sheet" && (item.on || item.pins)) && options.handles !== false) {
     const z =
         item.type === "curtain"
           ? clothSurface(item, graph).max[2]
@@ -1103,12 +1116,59 @@ export function drawScene(canvas, project, selected, options = {}) {
     ctx.restore();
     ellipse(ctx, ...center, 3, 3, "#245fce");
   }
+  function surfacePoint(x, y, points) {
+    const [a, ...rest] = points.map((p) => project2(...p));
+    for (let i = 1; i < rest.length; i++) {
+      const b = rest[i - 1], c = rest[i];
+      const ux = b[0] - a[0], uy = b[1] - a[1];
+      const vx = c[0] - a[0], vy = c[1] - a[1];
+      const det = ux * vy - vx * uy;
+      if (Math.abs(det) < 1e-8) continue;
+      const u = ((x - a[0]) * vy - (y - a[1]) * vx) / det;
+      const v = (ux * (y - a[1]) - uy * (x - a[0])) / det;
+      if (u >= -1e-7 && v >= -1e-7 && u + v <= 1 + 1e-7) {
+        const z = points[0][2] * (1 - u - v) + points[i][2] * u + points[i + 1][2] * v;
+        return [...world(x, y, z), z];
+      }
+    }
+    return null;
+  }
+  function measurePoint(x, y) {
+    let nearest = [...world(x, y), 0];
+    if (plan) return nearest;
+    const consider = (points) => {
+      const point = surfacePoint(x, y, points);
+      // Along one orthographic sightline the higher point is closer.
+      if (point && point[2] > nearest[2]) nearest = point;
+    };
+    for (const wall of visibleWalls) consider(wall.points);
+    for (const hit of hits) {
+      if (!contains(hit.polygon, x, y)) continue;
+      const item = graph.byId.get(hit.id);
+      if (hit.cloth) {
+        const mesh = item.type === "sheet" ? tapedSheetSurface(item, graph) : clothSurface(item, graph);
+        for (const face of clothFaces(mesh)) consider(face.points);
+      } else {
+        for (const box of body(item, graph.levels.get(item.id).z).boxes) {
+          const [cx, cy, cz] = box.center, [w, d, h] = box.half;
+          const at = (u, v, z) => [cx + u * box.c - v * box.s, cy + u * box.s + v * box.c, cz + z];
+          consider([at(-w, -d, h), at(w, -d, h), at(w, d, h), at(-w, d, h)]);
+          for (const sign of [-1, 1]) {
+            consider([at(sign * w, -d, -h), at(sign * w, d, -h), at(sign * w, d, h), at(sign * w, -d, h)]);
+            consider([at(-w, sign * d, -h), at(w, sign * d, -h), at(w, sign * d, h), at(-w, sign * d, h)]);
+          }
+        }
+      }
+    }
+    return nearest;
+  }
   return {
     world,
     collisions,
     stage,
     rangeIssues,
     screen: project2,
+    measurePoint,
     handle,
     inRect: (a, b) => {
       const loX = Math.min(a[0], b[0]),
@@ -1158,6 +1218,16 @@ export function drawScene(canvas, project, selected, options = {}) {
         const a = at(side, 0, 1), b = at(side, 1, 1);
         const u = edgePosition(a, b, x, y);
         return { base: base.id, side, along: round(u), height: plan && index >= 2 ? 0.08 : 1 };
+      }
+      for (const { side, points } of visibleWalls) {
+        const point = surfacePoint(x, y, points);
+        if (!point) continue;
+        const axis = side % 2;
+        return {
+          wall: side,
+          along: round(Math.max(0, Math.min(1, point[axis] / (axis ? rd : rw)))),
+          height: round(Math.max(0, Math.min(1, point[2] / high))),
+        };
       }
       return null;
     },

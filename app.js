@@ -40,13 +40,17 @@ import {
   sheetPins,
   setSheetPin,
   tapedSheetSurface,
+  wallNames,
+  wallLength,
+  mountOnWall,
+  CLASSROOM_WALL_HEIGHT,
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=23";
-import { interferences, stageWarnings } from "./interference.js?v=23";
-import { drawScene, drawThumb } from "./drawing.js?v=25";
-import { installGestures } from "./gestures.js?v=25";
+} from "./model.js?v=26";
+import { interferences, stageWarnings } from "./interference.js?v=26";
+import { drawScene, drawThumb } from "./drawing.js?v=26";
+import { installGestures } from "./gestures.js?v=26";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
@@ -140,7 +144,7 @@ function snapshot() {
 }
 function remember(before) {
   if (before === snapshot()) return false;
-  repairCurtainAnchors(supportGraph(project.items));
+  repairCurtainAnchors(supportGraph(project.items, project.room));
   back.push(before);
   let chars = back.reduce((n, s) => n + s.length, 0);
   while (back.length > 1 && (back.length > 45 || chars > 8_000_000))
@@ -304,8 +308,9 @@ function renderMain() {
   if (tool === "measure") {
     const [a, b] = measurePoints;
     const result = b
-      ? "床面の距離 " + format(Math.hypot(b[0] - a[0], b[1] - a[1]), 3) + " m"
-      : a ? "2点目を選択" : "床面の1点目を選択";
+      ? (view.mode === "3d" ? "直線距離 " : "平面距離 ") +
+        format(Math.hypot(...b.map((value, axis) => value - a[axis])), 3) + " m"
+      : a ? "2点目を選択" : "1点目を選択";
     if ($("measure-result").textContent !== result) $("measure-result").textContent = result;
   }
   for (const [id, on] of [
@@ -342,7 +347,7 @@ function renderMain() {
   $("mobile-parts").querySelector("span").textContent = selected
     ? "編集"
     : "パーツ";
-  const graph = supportGraph(project.items);
+  const graph = supportGraph(project.items, project.room);
   const item = graph.byId.get(selected);
   const fixing = tool === "fix-sheet" && item?.type === "sheet";
   $("sheet-fix-tools").hidden = !fixing;
@@ -362,7 +367,7 @@ function renderMain() {
   }
   $("part-actions").hidden = tool !== "select" || !item;
   if (!$("part-actions").hidden) {
-    $("part-rotate").hidden = Boolean(item.pins);
+    $("part-rotate").hidden = Boolean(item.pins || item.wall);
     $("part-fix-sheet").hidden = item.type !== "sheet";
     $("part-rotate").querySelector("span").textContent = item.type === "sheet" && item.on
       ? "貼る面を変更"
@@ -397,10 +402,10 @@ function renderMain() {
     $("view-status").textContent = hasCurtain
       ? itemName(cloth) + " · 掛け先の家具を選択"
       : "タップ・囲んで選択 · 暗幕をタップすると渡す布を選択";
-  if (fixing) $("view-status").textContent = "家具をタップしてシートを留める";
+  if (fixing) $("view-status").textContent = "家具や壁をタップしてシートを留める";
   if (tool === "measure")
     $("view-status").textContent = view.mode === "3d"
-      ? "2点をタップ · ドラッグで視点回転"
+      ? "表面を2点タップ · ドラッグで視点回転"
       : "2点をタップ · ドラッグで画面移動";
 
   $("room-settings").title =
@@ -532,7 +537,7 @@ function warningText(i, graph) {
 }
 function listPanel(issues = false) {
   const counts = Object.fromEntries([...types, "box"].map((t) => [t, 0])),
-    graph = supportGraph(project.items);
+    graph = supportGraph(project.items, project.room);
   const list = project.items
     .map((i) => {
       const n = ++counts[i.type],
@@ -570,7 +575,7 @@ function inspector(i) {
   const furniture = isFurniture(i.type),
     f = (label, k, min, max, step = "any") =>
       numberField(label, k, i[k], min, max, step);
-  const graph = supportGraph(project.items),
+  const graph = supportGraph(project.items, project.room),
     warning = warningText(i, graph);
   const mounted = i.on ? graph.byId.get(i.on) : null;
   const sheet = i.type === "sheet", cloth = sheet || i.type === "curtain";
@@ -589,7 +594,7 @@ function inspector(i) {
     " <span>" +
     escape(warning) +
     "</span></p>" +
-    (sheet && i.pins
+    (i.wall || (sheet && i.pins)
       ? ""
       : sheet && mounted
       ? '<fieldset><legend>貼る面</legend><div class="row-actions">' +
@@ -612,11 +617,19 @@ function inspector(i) {
     (partColors[i.type] ? colorField("色", i.color ?? partColors[i.type]) : "") +
     "</div></fieldset>" +
     (sheet ? '<button class="new-part" data-action="fix-sheet">' + icon("magnet") +
-      '4点固定を編集</button>' + (i.on || i.pins
-        ? '<p class="section-note">' + sheetPins(i).map((pin, index) => {
+      '4点固定を編集</button>' + (i.on || i.pins || i.wall
+        ? '<p class="section-note">' + sheetPins(i, graph).map((pin, index) => {
           const base = graph.byId.get(pin?.base);
-          return sheetCorners[index] + " " + (base ? escape(itemName(base)) : "未固定");
+          return sheetCorners[index] + " " + (pin?.wall !== undefined
+            ? wallNames[pin.wall] : base ? escape(itemName(base)) : "未固定");
         }).join("<br>") + "</p>" : "") : "") +
+    (cloth && project.room.kind === "classroom"
+      ? '<button class="new-part" data-action="mount-wall">' + icon("magnet") +
+        (i.wall ? "壁の取り付け位置を変更" : sheet ? "壁に貼る" : "壁に掛ける") +
+        "</button>" : "") +
+    (i.wall ? '<p class="section-note">' + wallNames[i.wall.side] + " · 高さ " +
+      meters(i.wall.height * CLASSROOM_WALL_HEIGHT) +
+      ' m</p><button class="mini-action" data-action="unmount-wall">壁から外す</button>' : "") +
     (isEffect(i.type)
       ? '<fieldset><legend>演出</legend><label class="display-row"><input type="checkbox" name="active"' +
         (i.active ? " checked" : "") + ">" + (i.type === "light" ? "ライトを点灯" : "フォグを出す") +
@@ -626,7 +639,7 @@ function inspector(i) {
         (i.type === "light" ? colorField("光の色", i.color) : "") +
         '</div></fieldset>'
       : "") +
-    (i.type === "curtain"
+    (i.type === "curtain" && !i.wall
       ? '<fieldset><legend>折り曲げ</legend><div class="fields">' +
         numberField("曲げ角度 (°)", "bendAngle", i.bendAngle ?? 0, -90, 90) +
         numberField("折り位置 (%)", "bendAt", i.bendAt ?? 50, 10, 90) +
@@ -661,7 +674,7 @@ function inspector(i) {
         f("追加の固定箇所数", "anchors", 0, 500, 1) +
         "</div></fieldset>"
       : "") +
-    '<div class="row-actions">' + (i.pins ? "" : '<button class="mini-action" data-action="rotate">' +
+    '<div class="row-actions">' + (i.pins || i.wall ? "" : '<button class="mini-action" data-action="rotate">' +
     icon("rotate-cw") +
     '90°</button>') + '<button class="mini-action" data-action="duplicate">' +
     icon("copy") +
@@ -711,7 +724,7 @@ function select(id) {
     id &&
     project.items.find((i) => i.id === id)?.type !== "curtain"
   ) {
-    const ids = stacksAt(supportGraph(project.items), id),
+    const ids = stacksAt(supportGraph(project.items, project.room), id),
       remove = ids.every((id) => roots.has(id));
     for (const root of ids) {
       if (remove) roots.delete(root);
@@ -746,6 +759,7 @@ function locate(type, template) {
   delete base.on;
   delete base.supportRows;
   delete base.pins;
+  delete base.wall;
   const spanX = Math.min(room.width / 2, base.width / 2),
     spanY = Math.min(room.depth / 2, base.depth / 2);
   const occupied = project.items.map((i) => planBounds(corners(i)));
@@ -773,7 +787,7 @@ function locate(type, template) {
   return base;
 }
 function add(type, template, newPart = null) {
-  const graph = template?.id && supportGraph(project.items);
+  const graph = template?.id && supportGraph(project.items, project.room);
   const originals = graph
     ? stackMotion(graph, assembly(graph, template), template.id).poses
     : [];
@@ -808,7 +822,7 @@ function add(type, template, newPart = null) {
   tell(template?.id ? "複製しました" : partName(i) + "を追加しました");
 }
 function copyGroup() {
-  const graph = supportGraph(project.items),
+  const graph = supportGraph(project.items, project.room),
     poses = selectedStacks(graph, roots);
   if (!poses.length) return;
   if (project.items.length + poses.length > MAX_ITEMS)
@@ -854,7 +868,7 @@ function copyGroup() {
 function drapeGroup() {
   const cloth = getSelected();
   if (cloth?.type !== "curtain") return;
-  const result = placeCurtainAcross(cloth, supportGraph(project.items), roots);
+  const result = placeCurtainAcross(cloth, supportGraph(project.items, project.room), roots);
   if (!result)
     return tell("この暗幕の寸法では掛けられません。幅か長さを調整してください");
   update(() => {
@@ -903,10 +917,10 @@ function remove() {
   if (i)
     update(() => {
       const ids = new Set(
-        movingParts(supportGraph(project.items), i).map((p) => p.item.id),
+        movingParts(supportGraph(project.items, project.room), i).map((p) => p.item.id),
       );
       project.items = project.items.filter((k) => !ids.has(k.id));
-      const graph = supportGraph(project.items);
+      const graph = supportGraph(project.items, project.room);
       for (const sheet of project.items) {
         if (!sheet.pins) continue;
         sheet.pins.forEach((pin, index) => {
@@ -921,7 +935,7 @@ function duplicateItem() {
   if (item) add(item.type, item);
 }
 function rotateSelection(graph, item, degrees) {
-  if (item.pins) return;
+  if (item.pins || item.wall) return;
   if (item.type === "sheet" && item.on) {
     tapeSheet(item, graph.byId.get(item.on), ((item.side ?? 0) + Math.round(degrees / 90) + 4) % 4);
     return;
@@ -939,10 +953,11 @@ function rotateItem() {
   const i = getSelected();
   if (i)
     update(() => {
-      rotateSelection(supportGraph(project.items), i, 90);
+      rotateSelection(supportGraph(project.items, project.room), i, 90);
     });
 }
 function viewChange(values) {
+  if (values.mode && values.mode !== project.view.mode) measurePoints = [];
   Object.assign(project.view, values);
   save();
   renderMain();
@@ -966,7 +981,7 @@ function applySheetFix(pin) {
   const sheet = getSelected();
   if (sheet?.type !== "sheet") return "";
   const before = snapshot();
-  const problem = setSheetPin(sheet, tapeCorner, pin, supportGraph(project.items));
+  const problem = setSheetPin(sheet, tapeCorner, pin, supportGraph(project.items, project.room));
   if (problem) {
     const distance = format(problem.distance, 4);
     const limit = format(problem.limit, 4);
@@ -999,6 +1014,11 @@ $("side-content").addEventListener("click", (e) => {
   if (b.dataset.add === "longDesk") add("desk", longDesk);
   else if (b.dataset.add) add(b.dataset.add);
   if (b.dataset.action === "fix-sheet") startSheetFix();
+  if (b.dataset.action === "mount-wall") wallMountDialog();
+  if (b.dataset.action === "unmount-wall") {
+    const item = getSelected();
+    if (item?.wall) update(() => { delete item.wall; });
+  }
   if (b.dataset.sheetSide !== undefined) {
     const sheet = getSelected();
     const base = project.items.find((item) => item.id === sheet?.on);
@@ -1027,7 +1047,7 @@ $("side-content").addEventListener("click", (e) => {
   if (b.dataset.action === "refit-curtain") {
     const cloth = getSelected();
     if (cloth?.on && cloth.type === "curtain") {
-      const graph = supportGraph(project.items);
+      const graph = supportGraph(project.items, project.room);
       const ids = cloth.supportRows ?? [
         ...new Set(
           [cloth.on, ...clothSurface(cloth, graph).contacts].map(
@@ -1057,7 +1077,7 @@ $("side-content").addEventListener("click", (e) => {
     if (
       base &&
       project.items.length < MAX_ITEMS &&
-      supportGraph(project.items).curtainTops.has(base.id)
+      supportGraph(project.items, project.room).curtainTops.has(base.id)
     ) {
       const cloth = makeItem("curtain", base.x, base.y, {
         on: base.id,
@@ -1114,7 +1134,7 @@ $("side-content").addEventListener("change", (e) => {
   const before = snapshot();
   const previousSupport = i.on,
     value = round(el.valueAsNumber),
-    graph = supportGraph(project.items);
+    graph = supportGraph(project.items, project.room);
   if (el.name === "angle") {
     rotateSelection(graph, i, value - i.angle);
   } else if (["x", "y"].includes(el.name)) {
@@ -1135,7 +1155,7 @@ $("side-content").addEventListener("change", (e) => {
   el.value = i[el.name];
   remember(before);
   renderMain();
-  const warning = warningText(i, supportGraph(project.items)),
+  const warning = warningText(i, supportGraph(project.items, project.room)),
     note = $("side-content").querySelector(".issue-note");
   note.hidden = !warning;
   note.querySelector("span").textContent = warning;
@@ -1261,11 +1281,11 @@ interaction = installGestures({
   fixSheet: (geometry, pt) => {
     const pin = geometry.sheetPin(...pt, tapeCorner);
     if (pin) $("sheet-fix-error").textContent = applySheetFix(pin);
-    else tell("机などの天板や側面を選んでください");
+    else tell("家具の天板・側面か、立体図で壁を選んでください");
   },
   measure: (geometry, pt) => {
     if (measurePoints.length === 2) measurePoints = [];
-    measurePoints.push(geometry.world(...pt));
+    measurePoints.push(geometry.measurePoint(...pt));
     renderMain();
   },
   label: (text) => {
@@ -1305,32 +1325,76 @@ const cancelButton =
   '<button type="button" class="button secondary" data-close>キャンセル</button>';
 const applyButton =
   '<button type="submit" class="button primary">適用</button>';
+function wallMountDialog() {
+  const item = getSelected();
+  const { room } = project;
+  if (!item || room.kind !== "classroom") return;
+  const side = item.wall?.side ?? 0;
+  const max = wallLength(room, side);
+  modal(
+    item.type === "sheet" ? "壁にシートを貼る" : "壁に暗幕を掛ける",
+    '<div class="fields"><label class="field wide">壁<select id="mount-wall-side">' +
+      wallNames.map((name, i) => '<option value="' + i + '"' +
+        (i === side ? " selected" : "") + '>' + name + "</option>").join("") +
+      "</select></label>" +
+      numberField("左端から中央まで (m)", "wall-along", round((item.wall?.along ?? 0.5) * max), 0, max) +
+      numberField("床から上端まで (m)", "wall-height", round((item.wall?.height ?? 1) * CLASSROOM_WALL_HEIGHT), 0.05, CLASSROOM_WALL_HEIGHT) +
+      '</div><p class="hint">平面図の座標が小さい方を壁の左端とします。</p>',
+    cancelButton + applyButton,
+    () => {
+      const side = Number($("mount-wall-side").value);
+      update(() => mountOnWall(item, room, {
+        side,
+        along: along.valueAsNumber / wallLength(room, side),
+        height: $("dialog-form").elements["wall-height"].valueAsNumber / CLASSROOM_WALL_HEIGHT,
+      }));
+      $("dialog").close();
+    },
+  );
+  const along = $("dialog-form").elements["wall-along"];
+  $("mount-wall-side").onchange = (event) => {
+    along.max = wallLength(room, Number(event.target.value));
+    along.value = Math.min(along.valueAsNumber || 0, Number(along.max));
+  };
+}
 $("sheet-fix-input").onclick = () => {
   const sheet = getSelected();
   if (sheet?.type !== "sheet") return;
-  const current = sheetPins(sheet, supportGraph(project.items))[tapeCorner];
+  const current = sheetPins(sheet, supportGraph(project.items, project.room))[tapeCorner];
   const supports = project.items.filter((item) => canTapeTo(item.type));
-  if (!supports.length) return tell("先に机などを配置してください");
+  const walls = project.room.kind === "classroom" ? wallNames.map((name, side) =>
+    '<option data-wall="' + side + '"' + (side === current?.wall ? " selected" : "") +
+    '>' + name + '</option>').join("") : "";
+  if (!supports.length && !walls) return tell("先に机などを配置してください");
   modal(sheetCorners[tapeCorner] + "の固定位置",
     '<div class="fields">' +
     '<label class="field wide">貼り付け先<select id="pin-base">' + supports.map((item) =>
       '<option value="' + escape(item.id) + '"' + (item.id === current?.base ? " selected" : "") +
-      '>' + escape(itemName(item)) + '</option>').join("") + '</select></label>' +
-    '<label class="field wide">貼る面<select id="pin-side">' + sheetSides.map((label, index) =>
+      '>' + escape(itemName(item)) + '</option>').join("") + walls + '</select></label>' +
+    '<label class="field wide" id="pin-side-field">貼る面<select id="pin-side">' + sheetSides.map((label, index) =>
       '<option value="' + index + '"' + (index === current?.side ? " selected" : "") + '>' + label + '</option>').join("") + '</select></label>' +
     numberField("面の横位置 (%)", "pin-along", round(100 * (current?.along ?? 0.5)), 0, 100) +
     numberField("面の高さ (%)", "pin-height", round(100 * (current?.height ?? (tapeCorner < 2 ? 1 : 0.08))), 0, 100) +
-    '</div><p class="hint">高さは家具の下端が0%、上端が100%です。</p>',
+    '</div><p class="hint">高さは家具や壁の下端が0%、上端が100%です。</p>',
     cancelButton + applyButton,
     () => {
       const form = $("dialog-form");
-      const error = applySheetFix({ base: $("pin-base").value, side: Number($("pin-side").value),
+      const option = $("pin-base").selectedOptions[0];
+      const target = option.dataset.wall === undefined
+        ? { base: option.value, side: Number($("pin-side").value) }
+        : { wall: Number(option.dataset.wall) };
+      const error = applySheetFix({ ...target,
         along: form.elements["pin-along"].valueAsNumber / 100,
         height: form.elements["pin-height"].valueAsNumber / 100 });
       $("dialog-error").textContent = error;
       if (error) return;
       $("dialog").close();
     });
+  const syncSide = () => {
+    $("pin-side-field").hidden = $("pin-base").selectedOptions[0].dataset.wall !== undefined;
+  };
+  $("pin-base").onchange = syncSide;
+  syncSide();
 };
 $("dialog-form").onsubmit = (e) => {
   e.preventDefault();
@@ -1715,10 +1779,10 @@ document.addEventListener("keydown", (e) => {
     arrowup: [0, -0.1],
     arrowdown: [0, 0.1],
   }[k];
-  if (arrow && !i.pins) {
+  if (arrow && !i.pins && !i.wall) {
     e.preventDefault();
     update(() => {
-      const graph = supportGraph(project.items);
+      const graph = supportGraph(project.items, project.room);
       setPose(movingParts(graph, i), i.x + arrow[0], i.y + arrow[1], i.angle);
       correctMounted(graph, i, true);
     });
