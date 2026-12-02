@@ -923,7 +923,7 @@ export function hangCurtain(cloth, room, hooks) {
   if (!points.every(Boolean)) return "取り付け先の壁がありません";
   const { dx, dy, run, length } = hookSpan(points);
   if (run < 0.03) return "フックの横位置を3 cm以上離してください";
-  if (length > cloth.width + 1e-6) return "フックの間隔 " + round(length) + " m が暗幕の幅 " + cloth.width + " m を超えています";
+  if (length > cloth.depth + 1e-6) return "フックの間隔 " + round(length) + " m が暗幕の長さ " + cloth.depth + " m を超えています";
   const [a, b] = points;
   cloth.x = round((a[0] + b[0]) / 2);
   cloth.y = round((a[1] + b[1]) / 2);
@@ -943,7 +943,7 @@ function hookedCurtain(cloth, room) {
   const [a, b] = hooks;
   const { dx, dy, run, length } = hookSpan(hooks);
   const folds = Math.max(1, Math.min(12, Math.round(run / 0.25)));
-  const amplitude = Math.min(0.035, Math.sqrt(Math.max(0, cloth.width ** 2 - length ** 2)) / (4 * folds));
+  const amplitude = Math.min(0.035, Math.sqrt(Math.max(0, cloth.depth ** 2 - length ** 2)) / (4 * folds));
   const points = [], faces = [];
   for (let n = 0; n <= folds * 4; n++) {
     const t = n / (folds * 4);
@@ -954,11 +954,11 @@ function hookedCurtain(cloth, room) {
       return value < 0 || value > limit ? value : Math.max(0, Math.min(limit, value + offset));
     });
     const z = a[2] + t * (b[2] - a[2]);
-    points.push([...xy, z], [...xy, Math.max(0, z - cloth.depth)]);
+    points.push([...xy, z], [...xy, Math.max(0, z - cloth.width)]);
     const k = 2 * n;
     if (n) faces.push([k - 2, k, k + 1], [k - 2, k + 1, k - 1]);
   }
-  return { points, faces, hooks, contacts: [], beneath: [], tooShort: length > cloth.width + 1e-6, ...extent(points) };
+  return { points, faces, hooks, contacts: [], beneath: [], tooShort: length > cloth.depth + 1e-6, ...extent(points) };
 }
 function wallCloth(cloth, room) {
   if (room?.kind !== "classroom") return floorSheet(cloth);
@@ -1950,7 +1950,7 @@ export function placementIssue(project, item, graph) {
   if (item.wall || item.hooks || (item.type === "curtain" && (item.on || item.bendAngle)) || (item.type === "sheet" && (item.on || item.pins))) {
     graph ??= supportGraph(project.items, project.room);
     const mesh = item.type === "sheet" ? tapedSheetSurface(item, graph) : clothSurface(item, graph);
-    if (mesh.tooShort) return item.hooks ? "暗幕の幅よりフックが離れています" : "シートの寸法より固定点が離れています";
+    if (mesh.tooShort) return item.hooks ? "暗幕の長さよりフックが離れています" : "シートの寸法より固定点が離れています";
     if (
       mesh.min[0] < -1e-5 ||
       mesh.min[1] < -1e-5 ||

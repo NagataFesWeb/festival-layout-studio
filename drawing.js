@@ -18,9 +18,9 @@ import {
   curtainHookPoint,
   effectNozzle,
   isEffect,
-} from "./model.js?v=28";
+} from "./model.js?v=29";
 import { body, clothFaces } from "./shape.js?v=13";
-import { interferences, stageWarnings } from "./interference.js?v=28";
+import { interferences, stageWarnings } from "./interference.js?v=29";
 
 const rad = (n) => (n * Math.PI) / 180;
 const TAU = Math.PI * 2;

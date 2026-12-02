@@ -48,10 +48,10 @@ import {
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=28";
-import { interferences, stageWarnings } from "./interference.js?v=28";
-import { drawScene, drawThumb } from "./drawing.js?v=28";
-import { installGestures } from "./gestures.js?v=28";
+} from "./model.js?v=29";
+import { interferences, stageWarnings } from "./interference.js?v=29";
+import { drawScene, drawThumb } from "./drawing.js?v=29";
+import { installGestures } from "./gestures.js?v=29";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
@@ -1009,7 +1009,7 @@ function startCurtainHooks() {
   draftHooks = cloth.hooks?.slice() ?? [null, null];
   const { room } = project;
   if (cloth.wall && room.kind === "classroom") {
-    const half = cloth.width / (2 * wallLength(room, cloth.wall.side));
+    const half = cloth.depth / (2 * wallLength(room, cloth.wall.side));
     draftHooks = [-half, half].map((offset) => ({
       ...cloth.wall,
       along: Math.max(0, Math.min(1, cloth.wall.along + offset)),

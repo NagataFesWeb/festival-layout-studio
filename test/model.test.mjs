@@ -31,28 +31,30 @@ import {
   keepSharedCloths,
 } from "../model.js";
 
-test("hooks can suspend a diagonal curtain and survive a save/load round trip", () => {
+test("hooks suspend a diagonal curtain along its length and keep their positions on reload", () => {
   const p = makeProject(false);
-  const cloth = makeItem("curtain", 4, 3, { depth: 1.2 });
+  const cloth = makeItem("curtain", 4, 3, { width: 1.2, depth: 3 });
   const wall = { side: 0, along: 0.5, height: 0.9 };
-  const end = { x: 5, y: 1, z: 1.5 };
+  const end = { x: 5.5, y: 1.5, z: 1.5 };
   mountOnWall(cloth, p.room, wall);
   p.items.push(cloth);
   assert.equal(hangCurtain(cloth, p.room, [wall, end]), "");
   assert.equal(cloth.wall, undefined);
   assert.ok(cloth.angle > 40 && cloth.angle < 50);
-  assert.match(hangCurtain(cloth, p.room, [wall, { ...end, x: 7 }]), /暗幕の幅/);
+  assert.match(hangCurtain(cloth, p.room, [wall, { ...end, x: 7 }]), /暗幕の長さ/);
   assert.deepEqual(cloth.hooks, [wall, end]);
   const saved = validateProject(JSON.parse(JSON.stringify(p)));
   assert.deepEqual(saved.items[0].hooks, [wall, end]);
   const graph = supportGraph(saved.items, saved.room);
   const mesh = clothSurface(saved.items[0], graph);
-  assert.deepEqual(mesh.hooks[1], [5, 1, 1.5]);
-  assert.ok(mesh.min[2] > 0);
+  assert.deepEqual(mesh.hooks[1], [5.5, 1.5, 1.5]);
+  assert.ok(Math.abs(mesh.min[2] - 0.3) < 1e-6);
   assert.equal(stageWarnings(saved.room, graph).floorCurtains.has(cloth.id), false);
-  saved.items[0].depth = 2;
+  saved.items[0].width = 1.6;
   const longGraph = supportGraph(saved.items, saved.room);
   assert.equal(stageWarnings(saved.room, longGraph).floorCurtains.has(cloth.id), true);
+  saved.items[0].depth = 2;
+  assert.match(placementIssue(saved, saved.items[0]), /暗幕の長さ/);
 });
 
 test("counts include every unit; tape includes added levels and manual fixing points", () => {
