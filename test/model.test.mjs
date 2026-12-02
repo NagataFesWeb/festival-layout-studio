@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { interferences } from "../interference.js";
+import { interferences, stageWarnings } from "../interference.js";
 import {
   makeProject,
   makeItem,
@@ -16,6 +16,7 @@ import {
   tapedSheetSurface,
   setSheetPin,
   mountOnWall,
+  hangCurtain,
   sheetPinPoint,
   rimHeight,
   curtainAcross,
@@ -29,6 +30,30 @@ import {
   stackSelection,
   keepSharedCloths,
 } from "../model.js";
+
+test("hooks can suspend a diagonal curtain and survive a save/load round trip", () => {
+  const p = makeProject(false);
+  const cloth = makeItem("curtain", 4, 3, { depth: 1.2 });
+  const wall = { side: 0, along: 0.5, height: 0.9 };
+  const end = { x: 5, y: 1, z: 1.5 };
+  mountOnWall(cloth, p.room, wall);
+  p.items.push(cloth);
+  assert.equal(hangCurtain(cloth, p.room, [wall, end]), "");
+  assert.equal(cloth.wall, undefined);
+  assert.ok(cloth.angle > 40 && cloth.angle < 50);
+  assert.match(hangCurtain(cloth, p.room, [wall, { ...end, x: 7 }]), /暗幕の幅/);
+  assert.deepEqual(cloth.hooks, [wall, end]);
+  const saved = validateProject(JSON.parse(JSON.stringify(p)));
+  assert.deepEqual(saved.items[0].hooks, [wall, end]);
+  const graph = supportGraph(saved.items, saved.room);
+  const mesh = clothSurface(saved.items[0], graph);
+  assert.deepEqual(mesh.hooks[1], [5, 1, 1.5]);
+  assert.ok(mesh.min[2] > 0);
+  assert.equal(stageWarnings(saved.room, graph).floorCurtains.has(cloth.id), false);
+  saved.items[0].depth = 2;
+  const longGraph = supportGraph(saved.items, saved.room);
+  assert.equal(stageWarnings(saved.room, longGraph).floorCurtains.has(cloth.id), true);
+});
 
 test("counts include every unit; tape includes added levels and manual fixing points", () => {
   const p = makeProject(false);

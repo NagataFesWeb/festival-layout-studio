@@ -179,7 +179,7 @@ export function rotationRoot(graph, item) {
 }
 export function stacksAt(graph, id) {
   const item = graph.byId.get(id);
-  if (!item) return [];
+  if (!item || item.hooks) return [];
   const parts =
     item.type === "curtain" && item.on
       ? [item.id, ...clothSurface(item, graph).contacts]
@@ -207,7 +207,7 @@ export function keepSharedCloths(motion) {
 export function stackSelection(graph, roots) {
   const poses = [...roots].flatMap((id) => {
     const root = graph.byId.get(id);
-    return root && !root.on ? assembly(graph, root) : [];
+    return root && !root.on && !root.hooks ? assembly(graph, root) : [];
   });
   return stackMotion(graph, poses);
 }
@@ -236,6 +236,7 @@ export function copyStacks(poses, dx, dy) {
       else delete item.pins;
     }
     delete item.wall;
+    delete item.hooks;
     if (ids.has(item.on)) item.on = ids.get(item.on);
     else delete item.on;
     return { ...p, item };
@@ -901,11 +902,63 @@ export function mountOnWall(cloth, room, mount) {
   delete cloth.on;
   delete cloth.side;
   delete cloth.pins;
+  delete cloth.hooks;
   delete cloth.supportRows;
   delete cloth.autoBend;
   delete cloth.bendAngle;
   delete cloth.bendAt;
   cloth.wall = mount;
+}
+export function curtainHookPoint(room, hook) {
+  if (!hook) return null;
+  if (hook.side === undefined) return [hook.x, hook.y, hook.z];
+  return room?.kind === "classroom" ? wallPoint(room, hook, 0.008) : null;
+}
+function hookSpan([a, b]) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+  return { dx, dy, run: Math.hypot(dx, dy), length: Math.hypot(dx, dy, dz) };
+}
+export function hangCurtain(cloth, room, hooks) {
+  const points = hooks.map((hook) => curtainHookPoint(room, hook));
+  if (!points.every(Boolean)) return "取り付け先の壁がありません";
+  const { dx, dy, run, length } = hookSpan(points);
+  if (run < 0.03) return "フックの横位置を3 cm以上離してください";
+  if (length > cloth.width + 1e-6) return "フックの間隔 " + round(length) + " m が暗幕の幅 " + cloth.width + " m を超えています";
+  const [a, b] = points;
+  cloth.x = round((a[0] + b[0]) / 2);
+  cloth.y = round((a[1] + b[1]) / 2);
+  cloth.angle = normalizeAngle(Math.atan2(dy, dx) * 180 / Math.PI);
+  delete cloth.on;
+  delete cloth.wall;
+  delete cloth.supportRows;
+  delete cloth.autoBend;
+  delete cloth.bendAngle;
+  delete cloth.bendAt;
+  cloth.hooks = hooks;
+  return "";
+}
+function hookedCurtain(cloth, room) {
+  const hooks = cloth.hooks.map((hook) => curtainHookPoint(room, hook));
+  if (!hooks.every(Boolean)) return floorSheet(cloth);
+  const [a, b] = hooks;
+  const { dx, dy, run, length } = hookSpan(hooks);
+  const folds = Math.max(1, Math.min(12, Math.round(run / 0.25)));
+  const amplitude = Math.min(0.035, Math.sqrt(Math.max(0, cloth.width ** 2 - length ** 2)) / (4 * folds));
+  const points = [], faces = [];
+  for (let n = 0; n <= folds * 4; n++) {
+    const t = n / (folds * 4);
+    const wave = Math.sin(n * Math.PI / 2) * amplitude;
+    const xy = [a[0] + t * dx, a[1] + t * dy].map((value, axis) => {
+      const limit = axis ? room.depth : room.width;
+      const offset = wave * (axis ? dx : -dy) / (run || 1);
+      return value < 0 || value > limit ? value : Math.max(0, Math.min(limit, value + offset));
+    });
+    const z = a[2] + t * (b[2] - a[2]);
+    points.push([...xy, z], [...xy, Math.max(0, z - cloth.depth)]);
+    const k = 2 * n;
+    if (n) faces.push([k - 2, k, k + 1], [k - 2, k + 1, k - 1]);
+  }
+  return { points, faces, hooks, contacts: [], beneath: [], tooShort: length > cloth.width + 1e-6, ...extent(points) };
 }
 function wallCloth(cloth, room) {
   if (room?.kind !== "classroom") return floorSheet(cloth);
@@ -1301,7 +1354,8 @@ function avoidLowerTiers(mesh, cloth, graph, lowerIds) {
 export function clothSurface(cloth, graph) {
   graph.cloths ??= new Map();
   if (graph.cloths.has(cloth.id)) return graph.cloths.get(cloth.id);
-  const mesh = cloth.wall ? wallCloth(cloth, graph.room) : resolveCloth(cloth, graph);
+  const mesh = cloth.hooks && graph.room ? hookedCurtain(cloth, graph.room)
+    : cloth.wall ? wallCloth(cloth, graph.room) : resolveCloth(cloth, graph);
   graph.cloths.set(cloth.id, mesh);
   return mesh;
 }
@@ -1890,12 +1944,13 @@ function coveredByZones(points, zones) {
   return true;
 }
 export function placementIssue(project, item, graph) {
-  if ((item.wall || item.pins?.some((pin) => pin?.wall !== undefined)) && project.room.kind !== "classroom")
+  if ((item.wall || item.pins?.some((pin) => pin?.wall !== undefined) ||
+      item.hooks?.some((hook) => hook.side !== undefined)) && project.room.kind !== "classroom")
     return "取り付け先の壁がありません";
-  if (item.wall || (item.type === "curtain" && (item.on || item.bendAngle)) || (item.type === "sheet" && (item.on || item.pins))) {
+  if (item.wall || item.hooks || (item.type === "curtain" && (item.on || item.bendAngle)) || (item.type === "sheet" && (item.on || item.pins))) {
     graph ??= supportGraph(project.items, project.room);
     const mesh = item.type === "sheet" ? tapedSheetSurface(item, graph) : clothSurface(item, graph);
-    if (mesh.tooShort) return "シートの寸法より固定点が離れています";
+    if (mesh.tooShort) return item.hooks ? "暗幕の幅よりフックが離れています" : "シートの寸法より固定点が離れています";
     if (
       mesh.min[0] < -1e-5 ||
       mesh.min[1] < -1e-5 ||
@@ -2098,6 +2153,15 @@ export function validateProject(raw) {
           along: num(i.wall?.along, 0, 1),
           height: num(i.wall?.height, 0, 1),
         };
+      }
+      if (type === "curtain" && i.hooks !== undefined) {
+        if (item.on || item.wall || !Array.isArray(i.hooks) || i.hooks.length !== 2) fail();
+        item.hooks = i.hooks.map((hook) => hook?.side === undefined ? {
+          x: num(hook?.x, 0, 200), y: num(hook?.y, 0, 200), z: num(hook?.z, 0.05, 10),
+        } : {
+          side: num(hook.side, 0, 3, true), along: num(hook.along, 0, 1),
+          height: num(hook.height, 0.05 / CLASSROOM_WALL_HEIGHT, 1),
+        });
       }
       if (type === "sheet" && i.side !== undefined) item.side = num(i.side, 0, 3, true);
       if (type === "sheet" && i.pins !== undefined) {

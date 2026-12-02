@@ -20,7 +20,7 @@ import {
   MAX_LEVELS,
   MAX_INK_POINTS,
   round,
-} from "./model.js?v=26";
+} from "./model.js?v=28";
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -106,6 +106,7 @@ export function installGestures(ui) {
       tool === "multi" && selected
         ? geometry.hit(...pt, (id) => id !== selected) ?? geometry.hit(...pt)
         : geometry.hit(...pt);
+    const hitItem = geometry.graph.byId.get(id);
     let mode;
     if (onHandle) mode = "rotate";
     else if (modPan || tool === "pan") mode = "pan";
@@ -113,12 +114,12 @@ export function installGestures(ui) {
       mode = project.view.mode === "3d" ? "orbit" : "pan";
     else if (tool === "pen" || tool === "erase") mode = tool;
     else if (tool === "fix-sheet") mode = "fixSheet";
+    else if (tool === "hang-curtain") mode = "hangCurtain";
     else if (tool === "measure") mode = "measure";
-    else if (tool === "multi") mode = id ? "stackMove" : "marquee";
-    else if (id) {
-      const item = geometry.graph.byId.get(id);
-      const fixed = item.pins || (item.wall && project.view.mode !== "3d");
-      mode = fixed ? "pinnedSheet" : "move";
+    else if (tool === "multi" && !hitItem?.hooks) mode = id ? "stackMove" : "marquee";
+    else if (hitItem) {
+      const fixed = hitItem.pins || hitItem.hooks || (hitItem.wall && project.view.mode !== "3d");
+      mode = fixed ? "fixed" : "move";
     } else mode = project.view.mode === "3d" ? "orbit" : "pan";
     g = {
       mode,
@@ -138,7 +139,7 @@ export function installGestures(ui) {
       ["move", "rotate", "pen", "erase", "marquee", "stackMove"].includes(mode)
     )
       g.fixedFrame = geometry.frame;
-    if (mode === "pinnedSheet") ui.select(id);
+    if (mode === "fixed") ui.select(id);
     else if (mode === "stackMove") {
       g.roots = stacksAt(geometry.graph, id);
       g.previousRoots = new Set(ui.state().roots);
@@ -395,7 +396,7 @@ export function installGestures(ui) {
     if (e.pointerId !== g.pointer) return;
     if (!g.moved && distance(g.start, pt) < (e.pointerType === "touch" ? 5 : 3))
       return;
-    if (g.mode === "fixSheet" || g.mode === "measure")
+    if (g.mode === "fixSheet" || g.mode === "hangCurtain" || g.mode === "measure")
       g.mode = g.view.mode === "3d" ? "orbit" : "pan";
     clearTimeout(holdTimer);
     const prev = g.last;
@@ -407,8 +408,10 @@ export function installGestures(ui) {
       dy = pt[1] - g.start[1];
     if (g.motion) keepSharedCloths(g.motion);
     switch (g.mode) {
-      case "pinnedSheet":
-        ui.label("取り付け位置は編集欄で変更できます");
+      case "fixed":
+        ui.label(g.geometry.graph.byId.get(g.id).hooks
+          ? "「フックで掛ける」で位置を変更"
+          : "取り付け位置は編集欄で変更できます");
         break;
       case "stackMove": {
         if (!g.poses) {
@@ -481,7 +484,7 @@ export function installGestures(ui) {
     if (g.pointer !== e.pointerId) return;
     const { project } = ui.state(),
       before = g.before;
-    if (g.mode === "fixSheet" || g.mode === "measure") {
+    if (g.mode === "fixSheet" || g.mode === "hangCurtain" || g.mode === "measure") {
       const { mode, geometry, start } = g;
       finish();
       ui[mode](geometry, start);

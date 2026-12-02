@@ -15,11 +15,12 @@ import {
   CLASSROOM_WALL_HEIGHT,
   wallLength,
   wallPoint,
+  curtainHookPoint,
   effectNozzle,
   isEffect,
-} from "./model.js?v=26";
+} from "./model.js?v=28";
 import { body, clothFaces } from "./shape.js?v=13";
-import { interferences, stageWarnings } from "./interference.js?v=26";
+import { interferences, stageWarnings } from "./interference.js?v=28";
 
 const rad = (n) => (n * Math.PI) / 180;
 const TAU = Math.PI * 2;
@@ -889,7 +890,7 @@ export function drawScene(canvas, project, selected, options = {}) {
   }
   if (!plan)
     for (const item of graph.roots) {
-      if (item.pins || item.wall) continue;
+      if (item.pins || item.wall || item.hooks) continue;
       ctx.save();
       ctx.shadowBlur = Math.min(7, scale * 0.055);
       ctx.shadowColor = "rgba(53,67,71,.19)";
@@ -922,7 +923,15 @@ export function drawScene(canvas, project, selected, options = {}) {
     let edge;
     if (item.type === "curtain") {
       coords = paintSheet(item, scheduled.has(item.id) ? "front" : "all");
-      if (plan && item.wall && r.kind === "classroom") {
+      const hooks = item.hooks && clothSurface(item, graph).hooks;
+      if (hooks) {
+        edge = hooks.map((hook) => project2(...hook));
+        if (plan) path(ctx, edge, null, clothColors[0], 4);
+        for (const point of edge) {
+          ellipse(ctx, ...point, 4, 4, "#34485a");
+          ellipse(ctx, ...point, 2, 2, "#d6e3eb");
+        }
+      } else if (plan && item.wall && r.kind === "classroom") {
         edge = coords.slice(0, 2);
         path(ctx, edge, null, clothColors[0], 4);
       }
@@ -984,7 +993,7 @@ export function drawScene(canvas, project, selected, options = {}) {
     }
   }
   for (const item of ordered)
-    if ((item.type === "curtain" || item.type === "sheet") && !item.on && !scheduled.has(item.id)) {
+    if ((item.type === "curtain" || item.type === "sheet") && !item.on && !item.hooks && !scheduled.has(item.id)) {
       floorSheets.add(item.id);
       drawItem(item);
     }
@@ -1081,6 +1090,27 @@ export function drawScene(canvas, project, selected, options = {}) {
   }
   let handle = null;
   const item = selected && project.items.find((i) => i.id === selected);
+  const hooks = options.curtainHooks ?? item?.hooks;
+  if (hooks) {
+    const points = hooks.map((hook) => curtainHookPoint(r, hook)).map((point) => point && project2(...point));
+    if (options.curtainHooks && points.every(Boolean)) {
+      ctx.save();
+      ctx.setLineDash([5, 3]);
+      path(ctx, points, null, "#245fce", 2);
+      ctx.restore();
+    }
+    points.forEach((point, index) => {
+      if (!point) return;
+      const [x, y] = point;
+      ellipse(ctx, x, y, 10, 10, "#fff");
+      ellipse(ctx, x, y, 8, 8, options.hookEnd === index ? "#245fce" : "#34485a");
+      ctx.fillStyle = "#fff";
+      ctx.font = "600 10px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(index === 0 ? "A" : "B", x, y);
+    });
+  }
   if (item?.pins) {
     const { fixed } = tapedSheetSurface(item, graph);
     for (const [index, pin] of (fixed ?? []).entries()) {
@@ -1091,7 +1121,7 @@ export function drawScene(canvas, project, selected, options = {}) {
       ellipse(ctx, ...p, 2.6, 2.6, "#fff4cb");
     }
   }
-  if (item && !item.wall && !(item.type === "sheet" && (item.on || item.pins)) && options.handles !== false) {
+  if (item && !item.wall && !hooks && !(item.type === "sheet" && (item.on || item.pins)) && options.handles !== false) {
     const z =
         item.type === "curtain"
           ? clothSurface(item, graph).max[2]

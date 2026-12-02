@@ -10,7 +10,7 @@
     />
     <title>FesPlan | 文化祭レイアウトCAD</title>
     <link rel="icon" href="mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="style.css?v=17" />
+    <link rel="stylesheet" href="style.css?v=18" />
   </head>
   <body>
     <a class="skip" href="#scene">配置図へ移動</a>
@@ -229,6 +229,9 @@
             <button type="button" id="part-fix-sheet" hidden>
               <i data-icon="magnet"></i>4点固定
             </button>
+            <button type="button" id="part-hang-curtain" hidden>
+              <i data-icon="magnet"></i>フックで掛ける
+            </button>
             <button type="button" id="part-duplicate">
               <i data-icon="copy"></i><span>複製</span>
             </button>
@@ -251,6 +254,20 @@
               <button type="button" id="sheet-fix-remove">固定を外す</button>
               <button type="button" id="sheet-fix-done">完了</button>
             </div>
+          </div>
+          <div id="curtain-hooks-tools" class="floating sheet-fix-tools" role="group" aria-label="暗幕のフック位置" hidden>
+            <p id="hook-instruction" aria-live="polite"></p>
+            <div class="sheet-fix-corners">
+              <button type="button" data-hook-end="0" aria-pressed="false"><span class="pin-state"></span>フック A</button>
+              <button type="button" data-hook-end="1" aria-pressed="false"><span class="pin-state"></span>フック B</button>
+              <button type="button" id="hook-reset" hidden>2点を選び直す</button>
+              <button type="button" id="hook-done">完了</button>
+            </div>
+            <div class="hook-options">
+              <label id="hook-wall-option"><input type="checkbox" id="hook-wall" checked>壁面を優先</label>
+              <label>室内の高さ <input type="number" id="hook-height" min="0.05" max="10" step="any" inputmode="decimal" value="1.95"> m</label>
+            </div>
+            <p id="hook-error" role="status"></p>
           </div>
           <div id="toast" role="status" aria-live="polite"></div>
         </section>
@@ -329,6 +346,6 @@
         <div class="dialog-foot" id="dialog-foot"></div>
       </form>
     </dialog>
-    <script type="module" src="app.js?v=27"></script>
+    <script type="module" src="app.js?v=28"></script>
   </body>
 </html>
