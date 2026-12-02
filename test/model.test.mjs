@@ -130,6 +130,36 @@ test("four independent sheet pins follow the furniture that holds each corner", 
   assert.equal(totals(project).anchors, 3);
   assert.equal(surface().tape.length, 3);
 });
+test("sheet pins accept the dimension limit and reject wider, longer or diagonal moves without editing the sheet", () => {
+  const left = makeItem("desk", 2, 2, { height: 1.2 });
+  const right = makeItem("desk", 3.8, 2, { height: 1.2 });
+  const farther = makeItem("desk", 4, 2, { height: 1.2 });
+  const sheet = makeItem("sheet", 2, 2, { depth: 1 });
+  const items = [left, right, farther, sheet];
+  const graph = supportGraph(items);
+  const pin = (base, height) => ({ base: base.id, side: 0, along: 0.5, height });
+  assert.equal(setSheetPin(sheet, 0, pin(left, 1), graph), null);
+  assert.equal(setSheetPin(sheet, 1, pin(right, 1), graph), null);
+  const before = structuredClone(sheet);
+  assert.equal(setSheetPin(sheet, 1, pin(farther, 1), graph).kind, "幅");
+  assert.equal(setSheetPin(sheet, 2, pin(left, 0), graph).kind, "長さ");
+  assert.equal(setSheetPin(sheet, 3, pin(farther, 0), graph).kind, "対角線");
+  assert.deepEqual(sheet, before);
+  assert.equal(setSheetPin(sheet, 2, pin(left, 0.25), graph), null);
+  assert.equal(tapedSheetSurface(sheet, graph).tooShort, false);
+
+  right.x += 0.2;
+  const moved = supportGraph(items);
+  assert.equal(tapedSheetSurface(sheet, moved).tooShort, true);
+  assert.equal(setSheetPin(sheet, 1, null, moved), null);
+  assert.equal(tapedSheetSurface(sheet, supportGraph(items)).tooShort, false);
+
+  const sideSheet = makeItem("sheet", 2, 2, { width: 0.25, depth: 1 });
+  tapeSheet(sideSheet, left);
+  const legacy = structuredClone(sideSheet);
+  assert.equal(setSheetPin(sideSheet, 1, pin(right, 1), graph).kind, "幅");
+  assert.deepEqual(sideSheet, legacy);
+});
 test("a rotated footprint may span adjoining zones, but not a gap or an excluded strip", () => {
   const p = makeProject(false),
     obj = makeItem("desk", 4, 2, { angle: 45 });

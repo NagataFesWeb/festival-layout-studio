@@ -17,7 +17,7 @@ import {
   MAX_LEVELS,
   MAX_INK_POINTS,
   round,
-} from "./model.js?v=21";
+} from "./model.js?v=22";
 
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);

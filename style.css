@@ -612,8 +612,16 @@ main {
   color: var(--muted);
   font-size: 12px;
 }
-.sheet-fix-tools #sheet-fix-warning {
+.sheet-fix-tools #sheet-fix-warning,
+.sheet-fix-tools #sheet-fix-error {
   color: #94242e;
+}
+#sheet-fix-error {
+  max-width: 25ch;
+  overflow-wrap: anywhere;
+}
+#sheet-fix-error:empty {
+  margin: 0;
 }
 .sheet-fix-corners,
 .sheet-fix-actions {

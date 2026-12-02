@@ -43,10 +43,10 @@ import {
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=21";
-import { interferences, stageWarnings } from "./interference.js?v=21";
-import { drawScene, drawThumb } from "./drawing.js?v=21";
-import { installGestures } from "./gestures.js?v=21";
+} from "./model.js?v=22";
+import { interferences, stageWarnings } from "./interference.js?v=22";
+import { drawScene, drawThumb } from "./drawing.js?v=22";
+import { installGestures } from "./gestures.js?v=22";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
@@ -942,21 +942,31 @@ function startSheetFix() {
   const sheet = getSelected();
   if (sheet?.type !== "sheet") return;
   tapeCorner = Math.max(0, sheetPins(sheet).findIndex((pin) => !pin));
+  $("sheet-fix-error").textContent = "";
   drawer(false);
   changeTool("fix-sheet");
   $("sheet-fix-tools").querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
 }
 function applySheetFix(pin) {
   const sheet = getSelected();
-  if (sheet?.type !== "sheet") return;
-  update(() => {
-    setSheetPin(sheet, tapeCorner, pin, supportGraph(project.items));
-    if (pin) {
-      const pins = sheetPins(sheet);
-      const next = [1, 2, 3].map((offset) => (tapeCorner + offset) % 4).find((index) => !pins[index]);
-      if (next !== undefined) tapeCorner = next;
-    }
-  });
+  if (sheet?.type !== "sheet") return "";
+  const before = snapshot();
+  const problem = setSheetPin(sheet, tapeCorner, pin, supportGraph(project.items));
+  if (problem) {
+    const distance = format(problem.distance, 4);
+    const limit = format(problem.limit, 4);
+    return sheetCorners[problem.corner] + "から遠すぎます。" +
+      problem.kind + "の上限 " + limit + " m（指定位置まで " + distance + " m）";
+  }
+  $("sheet-fix-error").textContent = "";
+  if (pin) {
+    const pins = sheetPins(sheet);
+    const next = [1, 2, 3].map((offset) => (tapeCorner + offset) % 4).find((index) => !pins[index]);
+    if (next !== undefined) tapeCorner = next;
+  }
+  remember(before);
+  render();
+  return "";
 }
 function zoom(mult) {
   viewChange({ zoom: bounded(round(project.view.zoom * mult), 0.4, 5) });
@@ -1159,6 +1169,7 @@ $("sheet-fix-tools").onclick = (event) => {
   const button = event.target.closest("[data-fix-corner]");
   if (button) {
     tapeCorner = Number(button.dataset.fixCorner);
+    $("sheet-fix-error").textContent = "";
     renderMain();
   }
 };
@@ -1207,7 +1218,7 @@ interaction = installGestures({
   rotate90: rotateItem,
   fixSheet: (geometry, pt) => {
     const pin = geometry.sheetPin(...pt, tapeCorner);
-    if (pin) applySheetFix(pin);
+    if (pin) $("sheet-fix-error").textContent = applySheetFix(pin);
     else tell("机などの天板や側面を選んでください");
   },
   label: (text) => {
@@ -1250,7 +1261,7 @@ const applyButton =
 $("sheet-fix-input").onclick = () => {
   const sheet = getSelected();
   if (sheet?.type !== "sheet") return;
-  const current = sheetPins(sheet)[tapeCorner];
+  const current = sheetPins(sheet, supportGraph(project.items))[tapeCorner];
   const supports = project.items.filter((item) => canTapeTo(item.type));
   if (!supports.length) return tell("先に机などを配置してください");
   modal(sheetCorners[tapeCorner] + "の固定位置",
@@ -1266,9 +1277,11 @@ $("sheet-fix-input").onclick = () => {
     cancelButton + applyButton,
     () => {
       const form = $("dialog-form");
-      applySheetFix({ base: $("pin-base").value, side: Number($("pin-side").value),
+      const error = applySheetFix({ base: $("pin-base").value, side: Number($("pin-side").value),
         along: form.elements["pin-along"].valueAsNumber / 100,
         height: form.elements["pin-height"].valueAsNumber / 100 });
+      $("dialog-error").textContent = error;
+      if (error) return;
       $("dialog").close();
     });
 };

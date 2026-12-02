@@ -895,11 +895,14 @@ export function nearestSheetSide(base, x, y) {
     base.depth / 2 + v, base.width / 2 - u];
   return distances.indexOf(Math.min(...distances));
 }
-export function sheetPins(sheet) {
+export function sheetPins(sheet, graph) {
   if (sheet.pins) return sheet.pins;
   if (!sheet.on) return Array(4).fill(null);
+  const base = graph?.byId.get(sheet.on);
+  const width = sheet.side % 2 ? base?.depth : base?.width;
+  const offset = width ? Math.min(sheet.width / width, 1) * 0.32 : 0.32;
   const pin = { base: sheet.on, side: sheet.side ?? 0, height: 1 };
-  return [{ ...pin, along: 0.18 }, { ...pin, along: 0.82 }, null, null];
+  return [{ ...pin, along: 0.5 - offset }, { ...pin, along: 0.5 + offset }, null, null];
 }
 export function sheetPinPoint(pin, graph) {
   const base = graph.byId.get(pin?.base);
@@ -914,23 +917,40 @@ export function sheetPinPoint(pin, graph) {
   );
   return [base.x + x, base.y + y, graph.levels.get(base.id).z + pin.height * base.height];
 }
-export function setSheetPin(sheet, index, pin, graph) {
-  const pins = sheetPins(sheet).slice();
-  if (!sheet.pins && sheet.on) {
-    const base = graph.byId.get(sheet.on);
-    const width = sheet.side % 2 ? base.depth : base.width;
-    const offset = Math.min(sheet.width / width, 1) * 0.32;
-    pins[0].along = 0.5 - offset;
-    pins[1].along = 0.5 + offset;
+const pointDistance = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+function sheetPinLimit(sheet, points, index) {
+  const kinds = ["幅", "長さ", "対角線"];
+  const limits = [sheet.width, sheet.depth, Math.hypot(sheet.width, sheet.depth)];
+  const first = index ?? 0;
+  const end = index === undefined ? points.length : first + 1;
+  for (let a = first; a < end; a++) {
+    if (!points[a]) continue;
+    for (let b = index === undefined ? a + 1 : 0; b < points.length; b++) {
+      if (a === b || !points[b]) continue;
+      const axis = (a ^ b) - 1;
+      const distance = pointDistance(points[a], points[b]);
+      if (distance > limits[axis] + 1e-7)
+        return { corner: b, kind: kinds[axis], limit: limits[axis], distance };
+    }
   }
-  if (!pins.some(Boolean) && pin)
-    sheet.angle = normalizeAngle(graph.byId.get(pin.base).angle + pin.side * 90);
+  return null;
+}
+export function setSheetPin(sheet, index, pin, graph) {
+  const pins = sheetPins(sheet, graph).slice();
+  const firstPin = !pins.some(Boolean);
   pins[index] = pin;
+  const fixed = pins.map((p) => sheetPinPoint(p, graph));
+  if (pin) {
+    const problem = sheetPinLimit(sheet, fixed, index);
+    if (problem) return problem;
+    if (firstPin)
+      sheet.angle = normalizeAngle(graph.byId.get(pin.base).angle + pin.side * 90);
+  }
   delete sheet.on;
   delete sheet.side;
   if (pins.some(Boolean)) sheet.pins = pins;
   else delete sheet.pins;
-  const points = pins.map((p) => sheetPinPoint(p, graph)).filter(Boolean);
+  const points = fixed.filter(Boolean);
   if (points.length) {
     const center = (axis) => {
       const mean = points.reduce((sum, p) => sum + p[axis], 0) / points.length;
@@ -939,11 +959,11 @@ export function setSheetPin(sheet, index, pin, graph) {
     sheet.x = center(0);
     sheet.y = center(1);
   }
+  return null;
 }
 function pinnedSheetSurface(sheet, graph) {
   const fixed = sheet.pins.map((pin) => sheetPinPoint(pin, graph));
   if (!fixed.some(Boolean)) return floorSheet(sheet);
-  const distance = (a, b) => Math.hypot(...a.map((v, axis) => b[axis] - v));
   let along = rotate(sheet.width, 0, sheet.angle);
   for (const [a, b] of [[0, 1], [2, 3], [0, 3], [2, 1]]) {
     if (!fixed[a] || !fixed[b]) continue;
@@ -971,9 +991,7 @@ function pinnedSheetSurface(sheet, graph) {
   const points = [];
   const faces = [];
   const rows = 6;
-  const width = Math.max(distance(rim[0], rim[1]), distance(rim[2], rim[3]));
-  const depth = Math.max(distance(rim[0], rim[2]), distance(rim[1], rim[3]));
-  const diagonal = Math.max(distance(rim[0], rim[3]), distance(rim[1], rim[2]));
+  const depth = Math.max(pointDistance(rim[0], rim[2]), pointDistance(rim[1], rim[3]));
   const sag = Math.min(0.16, Math.max(0, sheet.depth - depth) * 0.22);
   for (let y = 0; y <= rows; y++) {
     const v = y / rows;
@@ -992,7 +1010,7 @@ function pinnedSheetSurface(sheet, graph) {
   const tape = fixed.flatMap((p, i) => {
     if (!p) return [];
     const toward = rim[i ^ 2];
-    const length = Math.max(0.05, distance(p, toward));
+    const length = Math.max(0.05, pointDistance(p, toward));
     return [[p, p.map((value, axis) => value + (toward[axis] - value) * 0.055 / length)]];
   });
   return {
@@ -1001,10 +1019,7 @@ function pinnedSheetSurface(sheet, graph) {
     tape,
     fixed,
     rim,
-    tooShort:
-      width > sheet.width + 0.01 ||
-      depth > sheet.depth + 0.01 ||
-      diagonal > Math.hypot(sheet.width, sheet.depth) + 0.01,
+    tooShort: Boolean(sheetPinLimit(sheet, fixed)),
     ...extent(points),
   };
 }

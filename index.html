@@ -10,7 +10,7 @@
     />
     <title>FesPlan | 文化祭レイアウトCAD</title>
     <link rel="icon" href="mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="style.css?v=15" />
+    <link rel="stylesheet" href="style.css?v=16" />
   </head>
   <body>
     <a class="skip" href="#scene">配置図へ移動</a>
@@ -263,6 +263,7 @@
           <div id="sheet-fix-tools" class="floating sheet-fix-tools" role="group" aria-label="シートの固定位置" hidden>
             <p id="sheet-fix-instruction" aria-live="polite"></p>
             <p id="sheet-fix-warning" aria-live="polite" hidden>シートが届かない固定位置があります</p>
+            <p id="sheet-fix-error" role="status"></p>
             <div class="sheet-fix-corners">
               <button type="button" data-fix-corner="0" aria-pressed="false"><span class="pin-state"></span>左上</button>
               <button type="button" data-fix-corner="1" aria-pressed="false"><span class="pin-state"></span>右上</button>
@@ -352,6 +353,6 @@
         <div class="dialog-foot" id="dialog-foot"></div>
       </form>
     </dialog>
-    <script type="module" src="app.js?v=21"></script>
+    <script type="module" src="app.js?v=22"></script>
   </body>
 </html>
