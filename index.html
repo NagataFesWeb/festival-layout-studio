@@ -10,7 +10,7 @@
     />
     <title>FesPlan | 文化祭レイアウトCAD</title>
     <link rel="icon" href="mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="style.css?v=16" />
+    <link rel="stylesheet" href="style.css?v=17" />
   </head>
   <body>
     <a class="skip" href="#scene">配置図へ移動</a>
@@ -131,42 +131,31 @@
             class="floating group-tools"
             role="group"
             aria-label="複数パーツの操作"
+            hidden
           >
-            <button
-              id="group-tool"
-              aria-pressed="false"
-              title="積み重ねをまとめて選択"
-            >
-              <i data-icon="component"></i><span>複数選択</span>
-            </button>
-            <div id="group-actions" hidden>
+            <div id="group-actions">
               <output id="group-count" aria-live="polite">0個</output>
               <button id="group-copy">コピー</button>
               <button id="group-drape">暗幕を渡す</button>
+              <button id="group-done">完了</button>
             </div>
           </div>
-          <div class="view-tools floating">
+          <details id="canvas-tools" class="view-tools floating">
+            <summary><i data-icon="settings-2"></i>ツール</summary>
+            <div class="canvas-tools-panel">
             <button
-              class="icon-btn"
               id="select-tool"
               title="選択・移動 (V)"
-              aria-label="選択・移動"
-              data-icon="mouse-pointer-2"
-            ></button>
+            ><i data-icon="mouse-pointer-2"></i>選択・移動</button>
             <button
-              class="icon-btn"
               id="pan-tool"
               title="画面を移動 (H)"
-              aria-label="画面を移動"
-              data-icon="hand"
-            ></button>
+            ><i data-icon="hand"></i>画面を移動</button>
+            <button id="group-tool"><i data-icon="component"></i>複数選択</button>
+            <button id="measure-tool"><i data-icon="ruler"></i>距離を測る</button>
             <button
-              class="icon-btn"
               id="orbit"
-              title="視点を90度回転"
-              aria-label="視点を90度回転"
-              data-icon="rotate-cw"
-            ></button>
+            ><i data-icon="rotate-cw"></i>視点を90°回転</button>
             <button
               id="memo-tool"
               hidden
@@ -178,6 +167,18 @@
             <button id="dark-tool" type="button" hidden aria-pressed="false" title="立体図の室内を暗くする">
               <i data-icon="sun"></i>暗転
             </button>
+            <div class="zoom-tools" role="group" aria-label="拡大・縮小">
+              <button id="zoom-out" aria-label="縮小" title="縮小" data-icon="minus"></button>
+              <output id="zoom-level"></output>
+              <button id="zoom-in" aria-label="拡大" title="拡大" data-icon="plus"></button>
+              <button id="fit" aria-label="全体を表示" title="全体を表示" data-icon="maximize"></button>
+            </div>
+            </div>
+          </details>
+          <div class="floating measure-tools" id="measure-tools" role="group" aria-label="距離の測定" hidden>
+            <output id="measure-result" aria-live="polite"></output>
+            <button class="mini-action" id="measure-reset" type="button" hidden>測り直す</button>
+            <button class="mini-action" id="measure-done" type="button">終了</button>
           </div>
           <div
             id="ink-tools"
@@ -208,31 +209,6 @@
           </div>
           <div class="axis-widget" aria-hidden="true">
             <svg viewBox="0 0 65 55" id="axis"></svg>
-          </div>
-          <div class="zoom-tools floating">
-            <button
-              class="icon-btn"
-              id="zoom-out"
-              aria-label="縮小"
-              title="縮小"
-              data-icon="minus"
-            ></button
-            ><output id="zoom-level"></output
-            ><button
-              class="icon-btn"
-              id="zoom-in"
-              aria-label="拡大"
-              title="拡大"
-              data-icon="plus"
-            ></button
-            ><span></span
-            ><button
-              class="icon-btn"
-              id="fit"
-              aria-label="全体を表示"
-              title="全体を表示"
-              data-icon="maximize"
-            ></button>
           </div>
           <button
             id="issue-chip"
@@ -353,6 +329,6 @@
         <div class="dialog-foot" id="dialog-foot"></div>
       </form>
     </dialog>
-    <script type="module" src="app.js?v=24"></script>
+    <script type="module" src="app.js?v=25"></script>
   </body>
 </html>

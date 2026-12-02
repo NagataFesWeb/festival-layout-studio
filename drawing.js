@@ -1041,6 +1041,23 @@ export function drawScene(canvas, project, selected, options = {}) {
     ctx.fillRect(x, y, x1 - x, y1 - y);
     ctx.strokeRect(x, y, x1 - x, y1 - y);
   }
+  if (options.measurePoints?.length) {
+    const points = options.measurePoints.map((point) => project2(...point, 0));
+    const color = dark ? "#a6d2ff" : "#245fce";
+    if (points.length === 2) {
+      path(ctx, points, null, "#fff", 4);
+      path(ctx, points, null, color, 2);
+    }
+    points.forEach(([x, y], index) => {
+      ellipse(ctx, x, y, 9, 9, "#fff");
+      ellipse(ctx, x, y, 7.5, 7.5, dark ? "#305c9d" : color);
+      ctx.fillStyle = "#fff";
+      ctx.font = "600 10px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(String(index + 1), x, y);
+    });
+  }
   let handle = null;
   const item = selected && project.items.find((i) => i.id === selected);
   if (item?.pins) {

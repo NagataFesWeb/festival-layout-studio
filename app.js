@@ -45,8 +45,8 @@ import {
   normalizeAngle,
 } from "./model.js?v=23";
 import { interferences, stageWarnings } from "./interference.js?v=23";
-import { drawScene, drawThumb } from "./drawing.js?v=23";
-import { installGestures } from "./gestures.js?v=24";
+import { drawScene, drawThumb } from "./drawing.js?v=25";
+import { installGestures } from "./gestures.js?v=25";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
@@ -90,6 +90,7 @@ let project = makeProject(),
   activeIds = new Set(),
   panel = "parts",
   tool = "select",
+  measurePoints = [],
   tapeCorner = 0,
   geometry,
   frame = 0,
@@ -181,6 +182,7 @@ function paint() {
     geometry = drawScene($("scene"), project, selected, {
       ...interaction?.options(),
       activeIds,
+      measurePoints: tool === "measure" ? measurePoints : [],
       tapeCorner: tool === "fix-sheet" ? tapeCorner : undefined,
     });
     if (geometry) {
@@ -286,6 +288,7 @@ function renderMain() {
     ["select-tool", tool === "select"],
     ["pan-tool", tool === "pan"],
     ["group-tool", tool === "multi"],
+    ["measure-tool", tool === "measure"],
     ["dark-tool", view.mode === "3d" && Boolean(view.dark)],
   ]) {
     $(id).classList.toggle("active", active);
@@ -296,6 +299,15 @@ function renderMain() {
   $("memo-tool").hidden = view.mode !== "2d";
   $("dark-tool").hidden = view.mode !== "3d";
   $("ink-tools").hidden = !memo;
+  $("measure-tools").hidden = tool !== "measure";
+  $("measure-reset").hidden = !measurePoints.length;
+  if (tool === "measure") {
+    const [a, b] = measurePoints;
+    const result = b
+      ? "床面の距離 " + format(Math.hypot(b[0] - a[0], b[1] - a[1]), 3) + " m"
+      : a ? "2点目を選択" : "床面の1点目を選択";
+    if ($("measure-result").textContent !== result) $("measure-result").textContent = result;
+  }
   for (const [id, on] of [
     ["memo-tool", memo],
     ["ink-pen", tool === "pen"],
@@ -369,11 +381,7 @@ function renderMain() {
   if (!multi) roots.clear();
   const poses = selectedStacks(graph, roots);
   activeIds = new Set(poses.map((p) => p.item.id));
-  $("group-tool").querySelector("span").textContent = multi
-    ? "選択終了"
-    : "複数選択";
-  $("group-tool").parentElement.hidden = memo || fixing;
-  $("group-actions").hidden = !multi;
+  $("group-actions").parentElement.hidden = !multi;
   $("group-count").textContent = poses.length + "個";
   $("group-copy").disabled = !poses.length;
   const cloth = graph.byId.get(selected);
@@ -390,6 +398,10 @@ function renderMain() {
       ? itemName(cloth) + " · 掛け先の家具を選択"
       : "タップ・囲んで選択 · 暗幕をタップすると渡す布を選択";
   if (fixing) $("view-status").textContent = "家具をタップしてシートを留める";
+  if (tool === "measure")
+    $("view-status").textContent = view.mode === "3d"
+      ? "2点をタップ · ドラッグで視点回転"
+      : "2点をタップ · ドラッグで画面移動";
 
   $("room-settings").title =
     "会場寸法・設置範囲を編集（指定範囲 " + area + " 件）";
@@ -938,6 +950,7 @@ function viewChange(values) {
 function changeTool(next) {
   if (next === "multi" && getSelected()?.type !== "curtain") selected = null;
   tool = next;
+  if (tool !== "measure") measurePoints = [];
   render();
 }
 function startSheetFix() {
@@ -1157,6 +1170,33 @@ $("select-tool").onclick = () => changeTool("select");
 $("pan-tool").onclick = () => changeTool("pan");
 $("group-tool").onclick = () =>
   changeTool(tool === "multi" ? "select" : "multi");
+$("group-done").onclick = () => changeTool("select");
+$("measure-tool").onclick = () => {
+  measurePoints = [];
+  drawer(false);
+  changeTool("measure");
+};
+$("measure-reset").onclick = () => {
+  measurePoints = [];
+  renderMain();
+  $("scene").focus({ preventScroll: true });
+};
+$("measure-done").onclick = () => {
+  changeTool("select");
+  $("canvas-tools").querySelector("summary").focus({ preventScroll: true });
+};
+const canvasTools = $("canvas-tools");
+const toolsSummary = canvasTools.querySelector("summary");
+canvasTools.addEventListener("click", (event) => {
+  const button = event.target.closest("button");
+  if (!button || button.id === "zoom-in" || button.id === "zoom-out") return;
+  canvasTools.open = false;
+  if (button.id === "measure-tool") $("scene").focus({ preventScroll: true });
+  else toolsSummary.focus({ preventScroll: true });
+});
+document.addEventListener("pointerdown", (event) => {
+  if (!canvasTools.contains(event.target)) canvasTools.open = false;
+});
 $("group-copy").onclick = copyGroup;
 $("group-drape").onclick = drapeGroup;
 $("part-rotate").onclick = rotateItem;
@@ -1222,6 +1262,11 @@ interaction = installGestures({
     const pin = geometry.sheetPin(...pt, tapeCorner);
     if (pin) $("sheet-fix-error").textContent = applySheetFix(pin);
     else tell("机などの天板や側面を選んでください");
+  },
+  measure: (geometry, pt) => {
+    if (measurePoints.length === 2) measurePoints = [];
+    measurePoints.push(geometry.world(...pt));
+    renderMain();
   },
   label: (text) => {
     const el = $("gesture-label");
@@ -1644,6 +1689,12 @@ document.addEventListener("keydown", (e) => {
   if (mod || e.altKey) return;
   const i = getSelected();
   if (k === "escape") {
+    if (canvasTools.open) {
+      canvasTools.open = false;
+      toolsSummary.focus({ preventScroll: true });
+      return;
+    }
+    if (tool === "measure") return $("measure-done").click();
     if (tool === "fix-sheet") return changeTool("select");
     drawer(false);
     changeTool("select");
@@ -1652,7 +1703,7 @@ document.addEventListener("keydown", (e) => {
   }
   if (k === "v") changeTool("select");
   if (k === "h") changeTool("pan");
-  if (!i || tool === "fix-sheet") return;
+  if (!i || tool === "fix-sheet" || tool === "measure") return;
   if (k === "r") rotateItem();
   if (k === "delete" || k === "backspace") {
     e.preventDefault();

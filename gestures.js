@@ -109,6 +109,7 @@ export function installGestures(ui) {
       mode = project.view.mode === "3d" ? "orbit" : "pan";
     else if (tool === "pen" || tool === "erase") mode = tool;
     else if (tool === "fix-sheet") mode = "fixSheet";
+    else if (tool === "measure") mode = "measure";
     else if (tool === "multi") mode = id ? "stackMove" : "marquee";
     else if (id && geometry.graph.byId.get(id)?.pins) mode = "pinnedSheet";
     else if (id) mode = "move";
@@ -367,7 +368,7 @@ export function installGestures(ui) {
     if (e.pointerId !== g.pointer) return;
     if (!g.moved && distance(g.start, pt) < (e.pointerType === "touch" ? 5 : 3))
       return;
-    if (g.mode === "fixSheet")
+    if (g.mode === "fixSheet" || g.mode === "measure")
       g.mode = g.view.mode === "3d" ? "orbit" : "pan";
     clearTimeout(holdTimer);
     const prev = g.last;
@@ -453,10 +454,10 @@ export function installGestures(ui) {
     if (g.pointer !== e.pointerId) return;
     const { project } = ui.state(),
       before = g.before;
-    if (g.mode === "fixSheet") {
-      const { geometry, start } = g;
+    if (g.mode === "fixSheet" || g.mode === "measure") {
+      const { mode, geometry, start } = g;
       finish();
-      ui.fixSheet(geometry, start);
+      ui[mode](geometry, start);
       return;
     }
     if (g.mode === "rotate" && !g.moved) {
