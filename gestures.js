@@ -7,6 +7,8 @@ import {
   tapeSheet,
   nearestSheetSide,
   tapedSheetPose,
+  mountOnWall,
+  wallLength,
   stackSelection,
   stackMotion,
   keepSharedCloths,
@@ -14,6 +16,7 @@ import {
   rotationRoot,
   stacksAt,
   normalizeAngle,
+  CLASSROOM_WALL_HEIGHT,
   MAX_LEVELS,
   MAX_INK_POINTS,
   round,
@@ -44,6 +47,7 @@ export function installGestures(ui) {
   function options() {
     return {
       target: g?.target,
+      wallTarget: g?.wallTarget,
       dragged: g?.id,
       marquee: g?.mode === "marquee" && g.moved ? [g.start, g.last] : null,
       fixedFrame: g?.fixedFrame,
@@ -111,10 +115,11 @@ export function installGestures(ui) {
     else if (tool === "fix-sheet") mode = "fixSheet";
     else if (tool === "measure") mode = "measure";
     else if (tool === "multi") mode = id ? "stackMove" : "marquee";
-    else if (id && (geometry.graph.byId.get(id)?.pins || geometry.graph.byId.get(id)?.wall))
-      mode = "pinnedSheet";
-    else if (id) mode = "move";
-    else mode = project.view.mode === "3d" ? "orbit" : "pan";
+    else if (id) {
+      const item = geometry.graph.byId.get(id);
+      const fixed = item.pins || (item.wall && project.view.mode !== "3d");
+      mode = fixed ? "pinnedSheet" : "move";
+    } else mode = project.view.mode === "3d" ? "orbit" : "pan";
     g = {
       mode,
       pointer: e.pointerId,
@@ -168,6 +173,7 @@ export function installGestures(ui) {
         );
       }
       g.worldStart = geometry.world(...pt);
+      if (item.wall) g.origin = g.worldStart;
       if (item.type === "desk") {
         holdTimer = setTimeout(() => {
           const root = stackRoot(graph, id).id;
@@ -268,6 +274,23 @@ export function installGestures(ui) {
     const surface = geometry.surface(...pt, accepts);
     const hit = surface ?? geometry.hit(...pt, accepts);
     let target = geometry.graph.byId.get(hit);
+    const canMountWall = item.type === "curtain" || item.type === "sheet";
+    const wall = !target && canMountWall ? geometry.wallMountAt(...pt) : null;
+    g.wallTarget = wall?.side;
+    if (wall) {
+      const { room } = ui.state().project;
+      const margin = Math.min(0.5, item.width / (2 * wallLength(room, wall.side)));
+      const mount = {
+        side: wall.side,
+        along: clamp(wall.along, margin, 1 - margin),
+        height: Math.max(0.05 / CLASSROOM_WALL_HEIGHT, wall.height),
+      };
+      mountOnWall(item, room, mount);
+      g.target = undefined;
+      ui.label(item.type === "curtain" ? "離すとこの壁に掛ける" : "離すとこの壁に貼る");
+      return;
+    }
+    delete item.wall;
     if (!target) {
       for (const base of g.supports) {
         if (
@@ -294,6 +317,9 @@ export function installGestures(ui) {
           delete item.bendAngle;
           delete item.bendAt;
         }
+      } else if (bendAngle !== undefined) {
+        item.bendAngle = bendAngle;
+        if (bendAt !== undefined) item.bendAt = bendAt;
       }
     }
     if (target) {

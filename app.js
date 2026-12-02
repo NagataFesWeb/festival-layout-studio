@@ -49,8 +49,8 @@ import {
   normalizeAngle,
 } from "./model.js?v=26";
 import { interferences, stageWarnings } from "./interference.js?v=26";
-import { drawScene, drawThumb } from "./drawing.js?v=26";
-import { installGestures } from "./gestures.js?v=26";
+import { drawScene, drawThumb } from "./drawing.js?v=27";
+import { installGestures } from "./gestures.js?v=27";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>
@@ -402,7 +402,12 @@ function renderMain() {
     $("view-status").textContent = hasCurtain
       ? itemName(cloth) + " · 掛け先の家具を選択"
       : "タップ・囲んで選択 · 暗幕をタップすると渡す布を選択";
-  if (fixing) $("view-status").textContent = "家具や壁をタップしてシートを留める";
+  if (tool === "select" && view.mode === "3d" && project.room.kind === "classroom" &&
+      (hasCurtain || (cloth?.type === "sheet" && !cloth.pins)))
+    $("view-status").textContent = hasCurtain ? "壁にドラッグして掛ける" : "壁にドラッグして貼る";
+  if (fixing) $("view-status").textContent = view.mode === "3d"
+    ? "家具や壁をタップして、選んだ角を留める"
+    : "家具をタップして固定 · 壁は立体図で選択";
   if (tool === "measure")
     $("view-status").textContent = view.mode === "3d"
       ? "表面を2点タップ · ドラッグで視点回転"

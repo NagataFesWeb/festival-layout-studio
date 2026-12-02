@@ -13,6 +13,7 @@ import {
   canTapeTo,
   nearestSheetSide,
   CLASSROOM_WALL_HEIGHT,
+  wallLength,
   wallPoint,
   effectNozzle,
   isEffect,
@@ -1035,6 +1036,13 @@ export function drawScene(canvas, project, selected, options = {}) {
       : [],
   );
   if (options.target) targets.add(options.target);
+  const wallTarget = visibleWalls.find((wall) => wall.side === options.wallTarget);
+  if (wallTarget) {
+    ctx.save();
+    ctx.setLineDash([5, 3]);
+    polygon(wallTarget.points, "rgba(35,135,99,.12)", "#19744d", 2);
+    ctx.restore();
+  }
   for (const target of hits.filter((h) => targets.has(h.id))) {
     ctx.save();
     ctx.setLineDash([5, 3]);
@@ -1133,6 +1141,18 @@ export function drawScene(canvas, project, selected, options = {}) {
     }
     return null;
   }
+  function wallMountAt(x, y) {
+    for (const { side, points } of visibleWalls) {
+      const point = surfacePoint(x, y, points);
+      if (!point) continue;
+      return {
+        side,
+        along: Math.max(0, Math.min(1, point[side % 2] / wallLength(r, side))),
+        height: Math.max(0, Math.min(1, point[2] / high)),
+      };
+    }
+    return null;
+  }
   function measurePoint(x, y) {
     let nearest = [...world(x, y), 0];
     if (plan) return nearest;
@@ -1169,6 +1189,7 @@ export function drawScene(canvas, project, selected, options = {}) {
     rangeIssues,
     screen: project2,
     measurePoint,
+    wallMountAt,
     handle,
     inRect: (a, b) => {
       const loX = Math.min(a[0], b[0]),
@@ -1219,17 +1240,8 @@ export function drawScene(canvas, project, selected, options = {}) {
         const u = edgePosition(a, b, x, y);
         return { base: base.id, side, along: round(u), height: plan && index >= 2 ? 0.08 : 1 };
       }
-      for (const { side, points } of visibleWalls) {
-        const point = surfacePoint(x, y, points);
-        if (!point) continue;
-        const axis = side % 2;
-        return {
-          wall: side,
-          along: round(Math.max(0, Math.min(1, point[axis] / (axis ? rd : rw)))),
-          height: round(Math.max(0, Math.min(1, point[2] / high))),
-        };
-      }
-      return null;
+      const wall = wallMountAt(x, y);
+      return wall && { wall: wall.side, along: round(wall.along), height: round(wall.height) };
     },
     graph,
     hit: (x, y, accept = () => true) =>
