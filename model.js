@@ -1,4 +1,6 @@
-import { body, extent, nearby, wrapOnBox } from "./shape.js?v=13";
+import {
+  body, clothFaces, extent, faceThroughBox, nearby, wrapOnBox,
+} from "./shape.js?v=13";
 
 export const KEY = "fesplan.project.v3";
 export const OLD_KEYS = ["fesplan.project.v2", "fesplan.project.v1"];
@@ -879,6 +881,8 @@ function floorSheet(cloth) {
 
 export const sheetSides = ["手前", "左", "奥", "右"];
 export const sheetCorners = ["左上", "右上", "左下", "右下"];
+const SHEET_CLEARANCE = 0.05;
+const SHEET_CLEARANCE_STEP = 0.005;
 export function tapedSheetPose(sheet, base, side = sheet.side ?? 0) {
   const distance = (side % 2 ? base.width : base.depth) / 2;
   const angle = normalizeAngle(base.angle + 90 * side);
@@ -1052,8 +1056,9 @@ export function tapedSheetSurface(sheet, graph) {
       }];
     });
     wrapCloth(mesh, solids);
-    graph.sheets.set(sheet.id, mesh);
-    return mesh;
+    const adjusted = relaxSheet(mesh, sheet, graph, supports);
+    graph.sheets.set(sheet.id, adjusted);
+    return adjusted;
   }
   const base = graph.byId.get(sheet.on);
   if (!base) {
@@ -1086,9 +1091,67 @@ export function tapedSheetSurface(sheet, graph) {
     at(x, -0.055, top + 0.004), at(x, foot, top + 0.004),
     at(x, foot + 0.002, top - Math.min(0.065, sheet.depth / 2)),
   ]);
-  const mesh = { points, faces, tape, ...extent(points) };
+  const mesh = relaxSheet({ points, faces, tape, ...extent(points) }, sheet, graph, [base.id], angle);
   graph.sheets.set(sheet.id, mesh);
   return mesh;
+}
+
+// Tape can bridge a small gap between the saved anchor and the fabric.
+// Try the nearest positions on both sides before accepting any displacement.
+function relaxSheet(mesh, sheet, graph, supports, angle = sheet.angle) {
+  const margin = SHEET_CLEARANCE;
+  const boxes = [];
+  const desksAndHolders = [];
+  const holders = new Set(supports);
+  for (const item of graph.byId.values()) {
+    if (item.type === "curtain" || item.type === "sheet") continue;
+    const radius = Math.hypot(item.width, item.depth) / 2 + 0.025 + margin;
+    const z = graph.levels.get(item.id).z;
+    if (item.x + radius < mesh.min[0] || item.x - radius > mesh.max[0] ||
+        item.y + radius < mesh.min[1] || item.y - radius > mesh.max[1] ||
+        z + item.height < mesh.min[2] || z > mesh.max[2]) continue;
+    const nearbyBoxes = body(item, z).boxes.filter((box) => nearby(mesh, box, -margin));
+    boxes.push(...nearbyBoxes);
+    if (item.type === "desk" || holders.has(item.id)) desksAndHolders.push(...nearbyBoxes);
+  }
+  if (!desksAndHolders.length) return mesh;
+  const faces = clothFaces(mesh);
+  if (!faces.some((face) => desksAndHolders.some((box) => faceThroughBox(face, box))))
+    return mesh;
+
+  let direction = rotate(0, 1, angle);
+  if (mesh.rim) {
+    const [a, b, c, d] = mesh.rim;
+    const edges = [[b[0] - a[0], b[1] - a[1]], [d[0] - c[0], d[1] - c[1]]];
+    const [x, y] = edges[0].map((v, axis) => v + edges[1][axis]);
+    const length = Math.hypot(x, y);
+    if (length > 0.001) direction = [-y / length, x / length];
+  }
+  const shifted = ([x, y, z], [dx, dy]) => [x + dx, y + dy, z];
+  let offset;
+  for (let step = 1; step * SHEET_CLEARANCE_STEP <= margin && !offset; step++) {
+    for (const side of [1, -1]) {
+      const delta = direction.map((v) => v * step * SHEET_CLEARANCE_STEP * side);
+      const obstructed = faces.some((face) => {
+        const min = shifted(face.min, delta), max = shifted(face.max, delta);
+        const candidates = boxes.filter((box) => nearby({ min, max }, box));
+        if (!candidates.length) return false;
+        const translated = { min, max, points: face.points.map((p) => shifted(p, delta)) };
+        return candidates.some((box) => faceThroughBox(translated, box));
+      });
+      if (!obstructed) {
+        offset = delta;
+        break;
+      }
+    }
+  }
+  if (!offset) return mesh;
+  const points = mesh.points.map((p) => shifted(p, offset));
+  const tape = mesh.tape.map((segment) => {
+    const bend = mesh.rim ? 0 : 1;
+    return [...segment.slice(0, bend + 1), ...segment.slice(bend).map((p) => shifted(p, offset))];
+  });
+  return { ...mesh, points, tape, rim: mesh.rim?.map((p) => shifted(p, offset)), ...extent(points) };
 }
 
 function wrapCloth(mesh, solids) {

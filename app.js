@@ -43,10 +43,10 @@ import {
   validateProject,
   isFurniture,
   normalizeAngle,
-} from "./model.js?v=22";
-import { interferences, stageWarnings } from "./interference.js?v=22";
-import { drawScene, drawThumb } from "./drawing.js?v=22";
-import { installGestures } from "./gestures.js?v=22";
+} from "./model.js?v=23";
+import { interferences, stageWarnings } from "./interference.js?v=23";
+import { drawScene, drawThumb } from "./drawing.js?v=23";
+import { installGestures } from "./gestures.js?v=23";
 
 const $ = (id) => document.getElementById(id);
 const icon = (name) =>

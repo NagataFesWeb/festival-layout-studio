@@ -7,6 +7,7 @@ import {
   clothSurface,
   validateProject,
   curtainAcross,
+  tapeSheet,
   setSheetPin,
   tapedSheetSurface,
 } from "../model.js";
@@ -14,6 +15,36 @@ import { interferences, stageWarnings } from "../interference.js";
 import { body, clothFaces, faceThroughBox } from "../shape.js";
 
 const collisions = (...items) => interferences(supportGraph(items));
+test("mounted sheets move within tape clearance to avoid a nearby desk and keep deeper collisions", () => {
+  const left = makeItem("desk", 2.4, 3, { width: 0.45 });
+  const right = makeItem("desk", 4.3, 3, { width: 0.45 });
+  for (const pinned of [false, true]) {
+    const sheet = makeItem("sheet", 2.4, 3, { width: 4, depth: 2 });
+    const items = [left, right, sheet];
+    if (pinned) {
+      for (const [index, base] of [left, right].entries()) {
+        const pin = { base: base.id, side: 0, along: 0.5, height: 1 };
+        assert.equal(setSheetPin(sheet, index, pin, supportGraph(items)), null);
+      }
+    } else tapeSheet(sheet, left, 0);
+    const saved = structuredClone(sheet);
+    const original = tapedSheetSurface(sheet, supportGraph(items));
+    const desk = makeItem("desk", 3.35, 3.02);
+    const near = supportGraph([...items, desk]);
+    const adjusted = tapedSheetSurface(sheet, near);
+    const moved = adjusted.points[0][1] - original.points[0][1];
+    assert.ok(moved > 0 && moved <= 0.05);
+    assert.equal(interferences(near).pairs, 0);
+    assert.deepEqual(adjusted.tape.map(([anchor]) => anchor), original.tape.map(([anchor]) => anchor));
+    assert.deepEqual(sheet, saved);
+
+    desk.y = 3.15;
+    const deep = supportGraph([...items, desk]);
+    assert.deepEqual(tapedSheetSurface(sheet, deep).points, original.points);
+    assert.ok(interferences(deep).members.get(sheet.id)?.ids.includes(desk.id));
+  }
+});
+
 test("a sheet wraps around rotated fixing desks and still collides with unrelated furniture", () => {
   const a = makeItem("desk", 2.6, 2.55, { angle: 14, height: 0.95 });
   const b = makeItem("desk", 4.05, 2.95, { angle: -31, height: 1.12 });

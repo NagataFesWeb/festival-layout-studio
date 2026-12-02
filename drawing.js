@@ -15,9 +15,9 @@ import {
   CLASSROOM_WALL_HEIGHT,
   effectNozzle,
   isEffect,
-} from "./model.js?v=22";
+} from "./model.js?v=23";
 import { clothFaces } from "./shape.js?v=13";
-import { interferences, stageWarnings } from "./interference.js?v=22";
+import { interferences, stageWarnings } from "./interference.js?v=23";
 
 const rad = (n) => (n * Math.PI) / 180;
 const TAU = Math.PI * 2;
